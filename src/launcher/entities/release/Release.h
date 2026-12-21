@@ -5,9 +5,10 @@
 
 namespace coop::launcher::release {
 
-constexpr const char* kRepo = "Karimov-Akbar/sa-coop";
+// the 8-player fork: its releases, not the original project's (whose builds have fewer players and an older protocol)
+constexpr const char* kRepo = "edvard5/sa-coop";
 // the archive is taken from the repository's own releases only (09.12: a cached list could have named any address)
-constexpr const char* kAssets = "https://github.com/Karimov-Akbar/sa-coop/releases/download/";
+constexpr const char* kAssets = "https://github.com/edvard5/sa-coop/releases/download/";
 
 // A list of a release's text, «Что нового» or «Исправления»: its items as they are written there, with ** and `
 struct Section {

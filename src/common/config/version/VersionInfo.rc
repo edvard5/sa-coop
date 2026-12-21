@@ -31,7 +31,7 @@ BEGIN
             VALUE "OriginalFilename", COOP_ORIGINAL_NAME
             VALUE "ProductName", COOP_NAME
             VALUE "ProductVersion", COOP_VERSION_STR
-            VALUE "Comments", "https://github.com/Karimov-Akbar/sa-coop"
+            VALUE "Comments", "https://github.com/edvard5/sa-coop (fork of https://github.com/Karimov-Akbar/sa-coop)"
         END
     END
     BLOCK "VarFileInfo"

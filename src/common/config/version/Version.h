@@ -1,7 +1,7 @@
 #pragma once
 
 #define COOP_NAME "SA:COOP"
-#define COOP_VERSION_STR "0.3.6"  // tools/build.py gives the version resource its numbers from this
+#define COOP_VERSION_STR "0.3.6.12"  // the 8-player fork: upstream 0.3.6 + its own build number; tools/build.py gives the version resource its numbers from this
 
 #ifndef RC_INVOKED  // the resource compiler reads only the macros above (VersionInfo.rc)
 #include <cstdint>
