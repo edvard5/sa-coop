@@ -24,6 +24,10 @@ bool SharePersonOnCar(bool on, int ped, int car, float x, float y, float z);
 // Said again when he sits down or stands up: the copies move to the new place.
 bool ShareAboard(bool on, int car, float x, float y, float z, int side, float range, int weapon, bool hidden, uint8_t pose);
 
+// that player does not take part in the host's story mission that starts or runs (it said no): its game leaves the mission's
+// messages unread, and for the host's it is not there
+bool SitsOut(uint8_t id);
+
 // partner: it watches a scene of the host's mission on the engine (the host's camera)
 bool SceneWatched();
 

@@ -75,7 +75,14 @@ struct KeyEntry {
     int def;
 };
 const KeyEntry kKeys[] = {{"keys", "chat", 'T'}, {"keys", "enter_as_passenger", 'G'}, {"keys", "player_list", VK_F2},
-                          {"keys", "skins", VK_F4}, {"voice", "push_to_talk_key", 'B'}};
+                          {"keys", "skins", VK_F4}, {"voice", "push_to_talk_key", 'B'},
+                          {"keys", "phone", VK_F3}, {"keys", "phone_answer", VK_TAB}, {"keys", "phone_decline", VK_BACK}};
+
+// [voice] proximity as the rows have it: 0 one volume, 1 up to 60 m (and 2, the same), 2 quieter far (3 in the file)
+int ProximityRow() {
+    int p = coopcfg::GetInt("voice", "proximity", 1);
+    return p >= 3 ? 2 : p <= 0 ? 0 : 1;
+}
 
 class Settings : public ui::Page {
 public:
@@ -162,11 +169,11 @@ private:
         case Section::Voice: {
             row(TR(L"Голосовой чат", L"Voice chat"), OnOff(coopcfg::GetBool("voice", "enabled", true)));
             bool always = coopcfg::GetBool("voice", "always_on", false), toggle = coopcfg::GetBool("voice", "toggle", false);
-            row(TR(L"Режим", L"Mode"), always ? TR(L"Всегда", L"Always") : toggle ? TR(L"Нажать клавишу", L"Press the key") : TR(L"Держать клавишу", L"Hold the key"));
+            row(TR(L"Режим", L"Mode"), coopcfg::GetBool("voice", "activation", false) ? TR(L"По голосу", L"When you talk") : always ? TR(L"Всегда", L"Always") : toggle ? TR(L"Нажать клавишу", L"Press the key") : TR(L"Держать клавишу", L"Hold the key"));
             int key = coopcfg::GetInt("voice", "push_to_talk_key", 'B');
             out.push_back({TR(L"Клавиша", L"Key"), KeyName(key), Kind::Key, 0, key});
-            const wchar_t* const proximity[] = {TR(L"Одна громкость", L"One volume"), TR(L"Тише вдали", L"Quieter far"), TR(L"До 60 м", L"Up to 60 m")};
-            int p = std::clamp(coopcfg::GetInt("voice", "proximity", 1), 0, 2);
+            const wchar_t* const proximity[] = {TR(L"Одна громкость", L"One volume"), TR(L"До 60 м", L"Up to 60 m"), TR(L"Тише вдали", L"Quieter far")};
+            int p = ProximityRow();
             row(TR(L"По расстоянию", L"By distance"), proximity[p]);
             int mic = coopcfg::GetInt("voice", "mic_device", -1);
             row(TR(L"Микрофон", L"Microphone"), mic >= 0 && mic < (int)m_mics.size() ? m_mics[mic] : TR(L"По умолчанию", L"Default"));
@@ -176,8 +183,9 @@ private:
         }
         case Section::Keys: {
             const wchar_t* labels[] = {TR(L"Чат", L"Chat"), TR(L"Пассажиром", L"As a passenger"), TR(L"Игроки", L"Players"),
-                                       TR(L"Скины", L"Skins"), TR(L"Голос", L"Voice")};
-            for (int i = 0; i < 5; ++i) {
+                                       TR(L"Скины", L"Skins"), TR(L"Голос", L"Voice"), TR(L"Телефон", L"Phone"),
+                                       TR(L"Ответить", L"Answer"), TR(L"Отклонить", L"Decline")};
+            for (int i = 0; i < 8; ++i) {
                 int key = coopcfg::GetInt(kKeys[i].section, kKeys[i].key, kKeys[i].def);
                 out.push_back({labels[i], KeyName(key), Kind::Key, 0, key});
             }
@@ -256,13 +264,19 @@ private:
             switch (row) {
             case 1: toggle("voice", "enabled", true); break;
             case 2: {
-                int mode = coopcfg::GetBool("voice", "always_on", false) ? 2 : coopcfg::GetBool("voice", "toggle", false) ? 1 : 0;
-                mode = (mode + step + 3) % 3;
+                int mode = coopcfg::GetBool("voice", "activation", false) ? 3 : coopcfg::GetBool("voice", "always_on", false) ? 2
+                           : coopcfg::GetBool("voice", "toggle", false)   ? 1 : 0;
+                mode = (mode + step + 4) % 4;
+                coopcfg::SetBool("voice", "activation", mode == 3);
                 coopcfg::SetBool("voice", "always_on", mode == 2);
                 coopcfg::SetBool("voice", "toggle", mode == 1);
                 break;
             }
-            case 4: coopcfg::SetInt("voice", "proximity", (std::clamp(coopcfg::GetInt("voice", "proximity", 1), 0, 2) + step + 3) % 3); break;
+            case 4: {
+                int p = (ProximityRow() + step + 3) % 3;
+                coopcfg::SetInt("voice", "proximity", p == 2 ? 3 : p);
+                break;
+            }
             case 5: {
                 int n = (int)m_mics.size() + 1;  // -1 the default one
                 coopcfg::SetInt("voice", "mic_device", (coopcfg::GetInt("voice", "mic_device", -1) + 1 + step + n) % n - 1);

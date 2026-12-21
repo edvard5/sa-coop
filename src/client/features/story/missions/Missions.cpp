@@ -2,7 +2,8 @@
 //
 //  * partner: mission triggers of main.scm are refused (CPlayerPed::CanPlayerStartMission returns false
 //    while a main.scm thread asks). Shops, food, barbers... ask from streamed scripts and keep working;
-//  * host: a trigger is refused too until the partner stands in the same marker (G_MISSION_WAIT shows it);
+//  * host: a trigger is refused too while the partners answer whether they play (G_MISSION_JOIN, JoinVote.h) and come over.
+//    Who does not play leaves the rest of this unread till the mission is over (SkipMessage);
 //  * host -> partner while a mission (or its trigger) runs:
 //      texts       - CMessages small/big messages and help boxes (G_TEXT);
 //      radar blips - blips created after the mission started, on the same vehicles/peds or coordinates (G_BLIP);
@@ -24,12 +25,14 @@
 #include <utility>
 #include <vector>
 
+#include "features/story/missions/JoinVote.h"
 #include "features/story/missions/Missions.h"
 #include "features/story/missions/TextRoom.h"
 #include "common/lib/save/SaveTitle.h"
 #include "common/api/protocol/Protocol.h"
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
+#include "entities/house/House.h"
 #include "entities/mission/Mission.h"
 #include "entities/ped/Peds.h"
 #include "entities/player/Players.h"
@@ -356,12 +359,16 @@ char g_waitBy[9] = {};      // host: the script whose trigger it was
 bool g_waitSent = false;
 bool g_hostWaits = false;   // partner
 Area g_waitArea{};
-// host: whom the start point waits for (their names in MissionWaitText) and who of them is away from it. Y starts the
-// mission there all the same (StartNow): the ones away come over as by the mission's own move. The players' poll of
-// 10.11 chose this over a wait with no end.
-std::vector<uint8_t> g_waitFor, g_waitAway;
-Area g_goArea{};
-uint64_t g_goUntil = 0;
+// host: whom the start point waits for (their names in MissionWaitText), and the vote on who plays. Y starts the mission
+// there at once with who has said yes.
+std::vector<uint8_t> g_waitFor;
+JoinVote g_vote;
+std::vector<uint8_t> g_askSent;  // whom the others were told it asks
+// partner: the host's question (until: 0 none), our answer to it (-1 none yet), and who sits its mission out
+enum : uint8_t { JOIN_ASK = 1, JOIN_ANSWER = 2, JOIN_OUT = 3 };
+uint64_t g_askUntil = 0;
+int g_answered = -1;
+std::set<uint8_t> g_sitOut;  // all games: as the host last told
 // the same at a marker of the mission itself (ObjectiveAnswer): host, the marker it holds and since when; partner
 struct GoalWait {
     CVector at;
@@ -1168,10 +1175,10 @@ struct GunCar {
 
 int PartnersInGame() {
     int n = Net().IsHost() ? 0 : 1;  // ours
-    for (auto& [id, peer] : Net().Peers()) n += id != Net().HostId() && id != Net().MyId();
+    for (auto& [id, peer] : Net().Peers()) n += id != Net().HostId() && id != Net().MyId() && !SitsOut(id);
     return n;
 }
-bool GunCarMission() { return g_gunner.want && !_stricmp(g_hostMission.c_str(), "drugs4") && PartnersInGame() >= 2; }
+bool GunCarMission() { return Cfg().missionCars && g_gunner.want && !_stricmp(g_hostMission.c_str(), "drugs4") && PartnersInGame() >= 2; }
 uint8_t FirstPartner() {
     if (PartnerRank(Net().MyId()) == 0) return Net().MyId();
     for (auto& [id, peer] : Net().Peers())
@@ -1262,12 +1269,18 @@ void GunnerOn(CPlayerPed* me, int car, bool ownCar) {
     CVector o = g_gunner.offset;
     int side = g_gunner.side;
     if (ownCar) {
-        if (PartnersInGame() >= 3) o.x += PartnerRank(Net().MyId()) == 1 ? -0.35f : 0.35f;
+        int rank = PartnerRank(Net().MyId());  // two abreast, the next ones behind them
+        if (PartnersInGame() >= 3) o.x += rank % 2 ? -0.35f : 0.35f;
+        if (rank >= 3) o.y -= 0.7f * (float)((rank - 1) / 2);
     } else {
-        if (std::fabs(o.x) > 0.3f) o.x = -o.x;
-        else o.x += 0.7f;
-        if (int rank = PartnerRank(Net().MyId()); rank > 0) o.y += rank == 1 ? -0.8f : 0.8f;  // beside the first partner
-        side = side == 1 || side == 3 ? 4 - side : side;
+        int rank = PartnerRank(Net().MyId());
+        // three columns: the first three partners, the next two in the middle, the last two before and behind the host
+        bool middle = rank == 3 || rank == 4, hosts = rank >= 5;
+        if (hosts) {
+        } else if (std::fabs(o.x) > 0.3f) o.x = middle ? 0.0f : -o.x;
+        else o.x += middle ? -0.7f : 0.7f;
+        if (rank > 0) o.y += rank % 2 ? -0.8f : 0.8f;  // beside the first partner
+        if (!hosts) side = side == 1 || side == 3 ? 4 - side : side;
     }
     if (!g_gunner.weapon) Cmd(0x09A3).I(1).Run();  // DRAW_CROSSHAIR: the box goes where the camera looks
     g_gunner.stood = me->GetPosition();
@@ -1422,6 +1435,8 @@ void GunnerUpdate() {
             GunnerOn(me, nv->handle, true);
         }
     } else if (NetVehicle* nv = Vehicles::Instance().Find(g_gunner.car); nv && Vehicles::Alive(*nv)) {
+        int type = nv->veh->VehicleSubClass();
+        if (!Cfg().missionCars && type != VEHICLE_TYPE_HELI && type != VEHICLE_TYPE_PLANE && type != VEHICLE_TYPE_BOAT) return;  // Sweet's car
         GunnerOn(me, nv->handle, false);
     }
 }
@@ -1435,7 +1450,7 @@ void SharedLifeUpdate() {
     for (auto& [id, rp] : Players::Instance().All()) {
         bool dead = rp.hasState && (rp.state.flags & OnFootState::F_DEAD);
         bool was = std::exchange(g_deadBefore[id], dead);
-        void* s = dead && !was && Net().SharedLife() && HostOnMission() ? FindMissionScript() : nullptr;
+        void* s = dead && !was && !SitsOut(id) && Net().SharedLife() && HostOnMission() ? FindMissionScript() : nullptr;
         if (!s || !StoryMission(s)) continue;
         Field<uint8_t>(s, 0xD4) = 1;  // m_DoneDeathArrest
         Cmd(0x045C).Run();            // FAIL_CURRENT_MISSION
@@ -1465,7 +1480,7 @@ const RemotePlayer* LivingPartner(uint8_t prefer) {
     const RemotePlayer* best = nullptr;
     float bestD = 0.0f;
     for (auto& [id, rp] : Players::Instance().All()) {
-        if (!rp.ped || !rp.hasState || (rp.state.flags & OnFootState::F_DEAD)) continue;
+        if (!rp.ped || !rp.hasState || SitsOut(id) || (rp.state.flags & OnFootState::F_DEAD)) continue;
         if (id == prefer) return &rp;
         float d = !me ? 0.0f : (rp.state.pos - me->GetPosition()).Length() + (rp.state.area != PlayerArea(me) ? 1e6f : 0.0f);
         if (!best || d < bestD) best = &rp, bestD = d;
@@ -1927,6 +1942,56 @@ int AirportGateAnswer(void* script, uint16_t op) {
     return -1;
 }
 
+// "Get in the car": the host's mission asks only its own CJ, so a partner at the wheel of the mission's car moved
+// nothing on, and only the host could drive it there (21.12.2026, the players' wish). A partner who plays the mission
+// counts for its CJ in the car checks: IS_CHAR_IN_CAR and IS_CHAR_SITTING_IN_CAR of that very car, and the in-car locates
+// (LOCATE_CHAR_IN_CAR_2D/3D, their stopped forms) of the drive that follows, so its "get back in the car" stays off and
+// the destination is reached. Asked only where the host's own CJ says no. [game] partner_goals = 0 turns it off.
+bool PartnerPlays(uint8_t id, const RemotePlayer& rp) {
+    return rp.ped && rp.hasState && NowMs() - rp.stateRecvMs < 1500 && !g_sitOut.count(id) && rp.ped->Health() > 0.0f;
+}
+int PartnerGoalAnswer(void* script, uint16_t op) {
+    bool inCar = op == 0x00DB || op == 0x0448;
+    bool d2 = op == 0x00EE || op == 0x00F1, d3 = op == 0x0100 || op == 0x0103, stopped = op == 0x00F1 || op == 0x0103;
+    if ((!inCar && !d2 && !d3) || !Cfg().partnerGoals || !Net().IsHost() || !Replicating() || !StoryMission(script)) return -1;
+    const auto* p = (const int32_t*)0xA43C78;  // CTheScripts::ScriptParams, as the command read them
+    const auto* f = (const float*)p;
+    CPlayerPed* me = FindPlayerPed(0);
+    if (!me || p[0] != GetPedRef(me)) return -1;
+    if (inCar) {
+        CVehicle* car = GetVehicle(p[1]);
+        if (!car || (me->InVehicle() && me->Vehicle() == car)) return -1;  // the host's own yes, or no such car
+        NetVehicle* nv = Vehicles::Instance().Find(car);
+        for (auto& [id, rp] : Players::Instance().All()) {
+            if (!PartnerPlays(id, rp)) continue;
+            bool seated = rp.ped->InVehicle() && rp.ped->Vehicle() == car;
+            // its copy may not sit there yet: its own game says where it sits
+            bool says = nv && rp.vehNetId == nv->netId && rp.mode != RemotePlayer::Mode::OnFoot;
+            if (seated || says) {
+                static uint64_t toldMs = 0;
+                if (NowMs() - toldMs > 10000) toldMs = NowMs(), LOGI("Mission: %s is in the mission's car, counts for CJ", Net().PeerName(id).c_str());
+                return 1;
+            }
+        }
+        return -1;
+    }
+    CVector at{f[1], f[2], d3 ? f[3] : 0.0f};
+    float rx = f[d3 ? 4 : 3], ry = f[d3 ? 5 : 4], rz = d3 ? f[6] : 0.0f;
+    auto inside = [&](CVehicle* v) {
+        if (!v) return false;
+        if (stopped && v->MoveSpeed().Length() > 0.03f) return false;  // as CVehicle "stopped" for these, near enough
+        CVector d = v->GetPosition() - at;
+        return std::fabs(d.x) < rx && std::fabs(d.y) < ry && (!d3 || std::fabs(d.z) < rz);
+    };
+    if (me->InVehicle() && inside(me->Vehicle())) return -1;  // the host's own yes
+    for (auto& [id, rp] : Players::Instance().All())
+        if (PartnerPlays(id, rp) && rp.ped->InVehicle() && rp.ped->AreaCode() == me->AreaCode() && inside(rp.ped->Vehicle())) {
+            LOGI("Mission: %s reached the objective at %.0f,%.0f in a car, counts for CJ", Net().PeerName(id).c_str(), at.x, at.y);
+            return 1;
+        }
+    return -1;
+}
+
 // The host waits for the partner at the objective (0.3.3, the players' idea): a marker of the host's story mission that
 // the host reached (LOCATE_..._2D/3D of its player at a point, with the marker drawn) counts only once a partner on its
 // way is there too, so the partner does not arrive after what happened there. 45 s at most, none while the mission's
@@ -1952,7 +2017,7 @@ int ObjectiveAnswer(void* script, uint16_t op) {
     for (auto& [id, rp] : Players::Instance().All()) {
         // one in another interior is not on its way: a room's place on the map says nothing of where its door is, and a
         // partner in a shop above the marker held the host there (18.11 audit)
-        if (!rp.ped || !rp.hasState || (rp.state.flags & OnFootState::F_DEAD) || rp.ped->AreaCode() != PlayerArea(me)) continue;
+        if (!rp.ped || !rp.hasState || SitsOut(id) || (rp.state.flags & OnFootState::F_DEAD) || rp.ped->AreaCode() != PlayerArea(me)) continue;
         CVector d = rp.ped->GetPosition() - at;
         float dist = std::sqrt(d.x * d.x + d.y * d.y);
         if (dist > kGoalNear && dist < kGoalFar) coming.push_back(id);
@@ -2406,6 +2471,7 @@ int8_t ScriptCommand(void* script, void* handler, int command) {
         if (answer < 0 && !mission) answer = contest::Answer(script, op);
         if (answer < 0 && !mission) answer = AirportGateAnswer(script, op);
         if (answer < 0 && mission) answer = ObjectiveAnswer(script, op);
+        if (answer < 0 && mission) answer = PartnerGoalAnswer(script, op);
         if (answer < 0 && story) answer = rules::Answer(script, handler, command, ip);
         if (answer < 0 && JointValet(script)) answer = jobs::ValetAnswer(op);
         // in the other's valet shift ours stays off: VALET_L and VALET take our player for out of the hotel's grounds
@@ -2599,7 +2665,7 @@ bool __fastcall HookSpottedChar(CPed* ped, void* edx, CEntity* target, bool spot
         !Replicating() || !StoryMission(g_currentScript))
         return seen;
     for (auto& [id, rp] : Players::Instance().All())
-        if (rp.ped && rp.ped->AreaCode() == ped->AreaCode() && g_origCanSee(ped, edx, rp.ped, spotted)) {
+        if (rp.ped && !SitsOut(id) && rp.ped->AreaCode() == ped->AreaCode() && g_origCanSee(ped, edx, rp.ped, spotted)) {
             LOGD("The mission's ped saw player %d, not the host: spotted all the same", id);
             return true;
         }
@@ -2730,7 +2796,11 @@ void HandleIpl(uint8_t from, Reader& r) {
 using ClearAreaFn = void(__cdecl*)(CVector*, float, uint8_t);
 ClearAreaFn g_origClearArea = nullptr;
 void __cdecl HookScriptClearArea(CVector* at, float radius, uint8_t flag) {  // CWorld::ClearExcitingStuffFromArea
+    bool ours = g_currentScript && Field<uint8_t>(g_currentScript, 0xDC) && Net().Online() && core::IsPlayerReady();
+    auto shielded = ours ? Vehicles::Instance().ShieldPlayerCars(*at, radius) : decltype(Vehicles::Instance().ShieldPlayerCars(*at, radius)){};
     g_origClearArea(at, radius, flag);
+    Vehicles::Instance().Unshield(shielded);
+    if (!shielded.empty()) LOGI("CLEAR_AREA at %.0f %.0f, radius %.0f: %zu cars of the players kept", at->x, at->y, radius, shielded.size());
     if (!g_currentScript || !Field<uint8_t>(g_currentScript, 0xDC) || !Net().IsHost() || !Replicating()) return;
     std::vector<uint16_t> ids = Vehicles::Instance().ClearMirrors(*at, radius);
     if (ids.empty()) return;
@@ -2983,8 +3053,13 @@ bool MissionContact(uintptr_t t) {
     if (!(Ref<uint8_t>(t + 0x25) & 2) || ((Ref<uint8_t>(t + 0x26) >> 2) & 0xF) != 5) return false;
     uint8_t sprite = Ref<uint8_t>(t + 0x24);
     // RADAR_SPRITE_PROPERTYG, PROPERTYR, SAVEGAME, and the gyms' (main.scm's three at their doors: "waiting for the host"
-    // at every gym door, #34)
-    return sprite != 31 && sprite != 32 && sprite != 35 && sprite != 54;
+    // at every gym door, #34). And the side activities' own: each player starts those in its own game, but a partner in
+    // RS Haul's marker was told to wait for the host and the host was offered to go over (20.12.2026): BULLDOZER (the
+    // quarry), RACE, SCHOOL (driving, bike, boat and flight schools), TRUCK (RS Haul, set by CAT3), FLAG (the stadiums).
+    switch (sprite) {
+    case 11: case 31: case 32: case 33: case 35: case 36: case 51: case 53: case 54: return false;
+    default: return true;
+    }
 }
 
 // The story's start point within range of p: the yellow ones are the radar's contact points (the radar draws them, the
@@ -3292,31 +3367,79 @@ void GoToPartnerMarker(uint8_t id) {
     LOGI("Went over to %s's mission start point at %.1f,%.1f", Net().PeerName(id).c_str(), c.x, c.y);
 }
 
-// host, in a trigger: the marker the host stands in holds every partner as well. Without a marker (a phone call,
-// a story event) the mission starts as usual.
+void SendOut() {
+    g_sitOut = g_vote.Out();
+    Writer w(proto::G_MISSION_JOIN);
+    w.U8(JOIN_OUT);
+    w.U8((uint8_t)g_sitOut.size());
+    for (uint8_t id : g_sitOut) w.U8(id);
+    Net().Send(proto::CH_RELIABLE, w);
+}
+void SendAsk(const std::vector<uint8_t>& asked, bool again = false) {
+    if (asked == g_askSent && !again) return;
+    g_askSent = asked;
+    Writer w(proto::G_MISSION_JOIN);
+    w.U8(JOIN_ASK);
+    w.U8((uint8_t)g_vote.SecondsLeft(NowMs()));
+    w.U8((uint8_t)asked.size());
+    for (uint8_t id : asked) w.U8(id);
+    Net().Send(proto::CH_RELIABLE, w);
+}
+
+// host: those partners come over to us, as they do by the mission's own move (CS_FOLLOW to them alone). One busy with a
+// thing of its own (its side job, a shop, dead) stays.
+void BringOver(const std::vector<uint8_t>& who) {
+    CPlayerPed* me = FindPlayerPed(0);
+    if (who.empty() || !me) return;
+    CVector p = me->GetPosition();
+    Writer w(proto::G_CUTSCENE);
+    w.U8(CS_FOLLOW);
+    w.Str("", 32);
+    w.I32(PlayerArea(me));
+    w.Vec({p.x, p.y, p.z});
+    w.Vec({p.x, p.y, p.z});
+    w.I8(PlayerArea(me));
+    w.F32(me->CurrentRotation());
+    w.U8((uint8_t)who.size());
+    std::string names;
+    for (uint8_t id : who) w.U8(id), names += (names.empty() ? "" : ", ") + Net().PeerName(id);
+    Net().Send(proto::CH_RELIABLE, w);
+    LOGI("Mission: %s brought over", names.c_str());
+}
+
+// host, in a trigger: every partner has said whether it plays, and those who do are in the marker the host stands in.
+// Without a marker (a phone call, a story event) the mission starts as usual, for everybody.
 bool PartnersAtMarker(CPed* host) {
     Area marker;
     if (!MarkerAt(host->GetPosition(), marker)) return true;
-    std::vector<uint8_t> waitFor, away;
+    // decided a moment ago, the mission on its way or in the blink of its launch (JoinVote::kOverMs): the trigger asks again
+    bool here = InArea(g_waitArea, host->GetPosition(), 1.0f);
+    if ((g_vote.Now() == JoinVote::Phase::Starting || g_vote.Now() == JoinVote::Phase::Running) && here) return true;
+    if (g_vote.Now() == JoinVote::Phase::Running) return false;  // another point right after a mission: in a moment
+    if (g_vote.Now() == JoinVote::Phase::Asking && !here) g_vote.Clear();  // another point
+    std::vector<JoinVote::Seen> seen;
     for (auto& [id, peer] : Net().Peers()) {
         RemotePlayer* rp = Players::Instance().Get(id);
         // a short wait (15 s at most) Y does not end: a mission started under the load ran in the world it replaced
-        if (PartnerWorldHolds(id, rp, marker)) {
-            waitFor.push_back(id);
-            continue;
-        }
+        bool holds = PartnerWorldHolds(id, rp, marker);
         // a partner whose game sends nothing for 5 s (in the pause menu, loading, hung) cannot come: the host was held
         // at the marker for good. Such a player is away in SA-MP and MTA too.
-        if (!rp || !rp->hasState || NowMs() - rp->stateRecvMs > 5000) continue;
+        if (!holds && (!rp || !rp->hasState || NowMs() - rp->stateRecvMs > 5000)) continue;
         // two can not stand on one spot, four still less
-        if (!rp->ped || !InArea(marker, rp->ped->GetPosition(), 0.5f + 0.5f * (float)Net().Peers().size()))
-            waitFor.push_back(id), away.push_back(id);
+        bool inside = rp && rp->ped && InArea(marker, rp->ped->GetPosition(), 0.5f + 0.5f * (float)Net().Peers().size());
+        seen.push_back({id, inside, holds});
     }
-    bool go = NowMs() < g_goUntil && InArea(g_goArea, host->GetPosition(), 1.0f);  // Y here a moment ago
-    if (waitFor.empty() || (go && waitFor.size() == away.size())) return true;
-    g_waitMs = NowMs();
     g_waitArea = marker;
-    g_waitFor = std::move(waitFor), g_waitAway = std::move(away);
+    JoinVote::Verdict v = g_vote.Look(seen, NowMs());
+    SendAsk(v.asked);
+    if (v.start) {
+        SendOut();  // before the mission's first message
+        BringOver(v.away);
+        LOGI("Mission start point: go, %zu of %zu partner(s) sit it out", g_sitOut.size(), seen.size());
+        return true;
+    }
+    g_waitMs = NowMs();
+    g_waitFor = std::move(v.waitFor);
     if (g_currentScript) memcpy(g_waitBy, Field<char[8]>(g_currentScript, 0x08), 8);
     return false;
 }
@@ -3330,28 +3453,90 @@ bool SkipGoalWait() {
     return true;
 }
 
-// host, Y to its wait at a start point: the mission starts now, and the partners away from it come over as they do by the
-// mission's own move (CS_FOLLOW to them alone). One busy with a thing of its own (its side job, a shop, dead) stays.
+// host, Y to its wait at a start point: the mission starts now with who has said yes. Who has not answered sits it out.
 bool StartNow() {
-    CPlayerPed* me = FindPlayerPed(0);
-    if (!g_waitSent || g_waitAway.empty() || !InArea(g_waitArea, me->GetPosition(), 0.5f)) return false;
-    // long enough for one brought over to load the host's world there first (PartnerWorldHolds: 10 s, its load 15)
-    g_goArea = g_waitArea, g_goUntil = NowMs() + 30000;
-    CVector p = me->GetPosition();
-    Writer w(proto::G_CUTSCENE);
-    w.U8(CS_FOLLOW);
-    w.Str("", 32);
-    w.I32(PlayerArea(me));
-    w.Vec({p.x, p.y, p.z});
-    w.Vec({p.x, p.y, p.z});
-    w.I8(PlayerArea(me));
-    w.F32(me->CurrentRotation());
-    w.U8((uint8_t)g_waitAway.size());
-    std::string names;
-    for (uint8_t id : g_waitAway) w.U8(id), names += (names.empty() ? "" : ", ") + Net().PeerName(id);
-    Net().Send(proto::CH_RELIABLE, w);
-    LOGI("Mission start point: started now, %s brought over", names.c_str());
+    if (!g_waitSent || g_vote.Now() != JoinVote::Phase::Asking || !InArea(g_waitArea, FindPlayerPed(0)->GetPosition(), 0.5f)) return false;
+    g_vote.Skip();
+    LOGI("Mission start point: the host does not wait (Y)");
     return true;
+}
+
+// partner: our player's answer to the host's question, or its late yes (/join)
+void SendJoinAnswer(bool yes) {
+    Writer w(proto::G_MISSION_JOIN);
+    w.U8(JOIN_ANSWER);
+    w.U8(yes);
+    Net().Send(proto::CH_RELIABLE, w);
+}
+bool AnswerJoin(bool yes) {
+    if (Net().IsHost() || NowMs() >= g_askUntil || g_answered >= 0) return false;
+    g_answered = yes;
+    SendJoinAnswer(yes);
+    if (yes && FindMissionScript())  // it cannot be brought over out of it
+        ui::TheChat().AddSystem(TR("Сначала закончите своё задание и подойдите к маркеру, иначе миссия начнётся без вас рядом.",
+                                   "Finish what you are doing first and come to the marker, or the mission starts without you there."));
+    LOGI("The host's mission: we %s", yes ? "join" : "sit it out");
+    return true;
+}
+
+void MissionsResync();  // below
+void HandleJoin(uint8_t from, Reader& r) {
+    uint8_t op = r.U8();
+    if (op == JOIN_ANSWER) {
+        bool yes = r.U8() != 0;
+        if (!r.Ok() || !Net().IsHost() || !core::IsPlayerReady()) return;
+        bool late = g_vote.Now() == JoinVote::Phase::Starting || g_vote.Now() == JoinVote::Phase::Running;
+        if (!late) ui::TheChat().AddSystem(Format(yes ? TR("%s идёт на миссию.", "%s joins the mission.") : TR("%s пропускает миссию.", "%s sits this mission out."),
+                                                  Net().PeerName(from).c_str()));
+        if (!g_vote.Answer(from, yes)) return;
+        if (late) {  // in again in the middle of it: told first, then all the mission shows now
+            SendOut();
+            MissionsResync();
+            ui::TheChat().AddSystem(Format(TR("%s присоединяется к миссии.", "%s joins the mission."), Net().PeerName(from).c_str()));
+        }
+        // not into a scene (its own message seats everybody) nor to a CJ the mission parked out of the world
+        if (!CutsceneRunning() && !OwnCarFrozen()) BringOver({from});
+        return;
+    }
+    if (from != Net().HostId() || Net().IsHost()) return;
+    uint8_t seconds = op == JOIN_ASK ? r.U8() : 0, n = r.U8();
+    std::set<uint8_t> ids;
+    for (uint8_t i = 0; i < n && r.Ok(); ++i) ids.insert(r.U8());
+    if (!r.Ok()) return;
+    if (op == JOIN_ASK) {
+        bool us = ids.count(Net().MyId()) != 0;
+        if (us && NowMs() >= g_askUntil) g_answered = -1;  // a new question
+        if (us) g_askUntil = NowMs() + std::min<uint32_t>(seconds, 60) * 1000;
+        else if (n == 0 || g_answered < 0) g_askUntil = 0;
+    } else if (op == JOIN_OUT) {
+        bool was = g_sitOut.count(Net().MyId()) != 0, now = ids.count(Net().MyId()) != 0;
+        g_sitOut = std::move(ids);
+        if (now && !was) {
+            g_hostWaits = g_hostWaitsGoal = false;  // the end of its waits goes unread from here on
+            g_askUntil = 0, g_answered = -1;
+            ui::TheChat().AddSystem(Format(TR("%s начинает миссию без вас. Передумаете - напишите /join.",
+                                              "%s starts the mission without you. Type /join if you change your mind."), Net().PeerName(from).c_str()));
+        } else if (was && !now) {
+            g_partnerEdits.clear();  // its map stays as it left it, nothing more to put up here
+            g_gunner = {};
+        }
+        LOGI("The host's mission: %zu player(s) sit it out%s", g_sitOut.size(), now ? ", we too" : "");
+    }
+}
+
+// While our player sits the host's mission out, what that mission shows, says, gives and takes is left unread, and the
+// rest of this game goes on as with a host on no mission. Its people, cars and things stay in the world for everybody.
+bool SkipMessage(uint8_t from, uint8_t id) {
+    if (g_sitOut.empty() || from != Net().HostId() || !g_sitOut.count(Net().MyId())) return false;
+    switch (id) {
+        case proto::G_MISSION_START: case proto::G_MISSION_END: case proto::G_TEXT: case proto::G_BLIP: case proto::G_MARKER:
+        case proto::G_ONSCREEN: case proto::G_FADE: case proto::G_CUTSCENE: case proto::G_MISSION_REWARD: case proto::G_MISSION_WAIT:
+        case proto::G_MISSION_WEAPON: case proto::G_CHECKPOINTS: case proto::G_MISSION_AUDIO: case proto::G_MISSION_POLICY:
+        case proto::G_MISSION_HINT: case proto::G_SCENE_CAM: case proto::G_MISSION_LOOK: case proto::G_MISSION_IFP:
+        case proto::G_MISSION_FACE: case proto::G_MISSION_LOOK_AT: case proto::G_MISSION_ENV: case proto::G_MISSION_FX: case proto::G_BEAT:
+            return true;
+        default: return false;
+    }
 }
 
 // A thread of main.scm's main part, where the story's mission triggers run: not a mission, a streamed script or a CLEO
@@ -3420,6 +3605,20 @@ bool __fastcall HookCanPlayerStartMission(CPlayerPed* player, void* edx) {
         // player frozen (the quarry; trucking 01.12: the one who joined stood in RS Haul's marker, relaunched every 0.27 s).
         // The airport's tickets and the dates launch no mission of their own and stay as they were.
         bool launches = strncmp(name, "adplane", 8) && strncmp(name, "gfagnt", 8);
+        // A save point in another player's house: a guest saves only in a house of its own (entities/house, 21.12.2026)
+        if (!strncmp(name, "psave1", 8) && house::Known()) {
+            int k = house::Here();
+            if (k >= 0 && !house::Mine(k)) {
+                static uint64_t toldMs = 0;
+                if (NowMs() - toldMs > 15000) {
+                    toldMs = NowMs();
+                    ui::TheChat().AddSystem(TR("Вы в гостях: сохраняться можно только в своём доме.",
+                                               "You are a guest here: you can save only in a house of your own."));
+                    LOGI("Save point of house %d: we are a guest, no save", k);
+                }
+                return false;
+            }
+        }
         return (Net().IsHost() || !HostMissionRecent(0)) && !(SideJoined() && launches);
     }
     // main.scm threads ask it in mission triggers (not only inside markers, so no hint here)
@@ -3518,6 +3717,7 @@ void HandleMissionWait(uint8_t from, Reader& r) {
     }
     if (on != g_hostWaits) LOGI(on ? "The host waits at a mission marker" : "The host does not wait at the marker any more");
     g_hostWaits = on;
+    if (!on) g_answered = -1;  // our answer was to this wait
     g_waitArea = a;  // the partner's game may not have this marker yet (story progress comes on reconnect)
 }
 
@@ -4168,7 +4368,7 @@ void StandNextToCutsceneCj() {
     if (cj) me->AreaCode() = cj->AreaCode();
     scene::Hold(me, scene::ForRank(spot, PartnerRank(Net().MyId())));
     for (auto& [id, rp] : Players::Instance().All()) {
-        if (!rp.ped) continue;
+        if (!rp.ped || SitsOut(id)) continue;
         if (id == Net().HostId()) {
             rp.ped->Flags() &= ~0x80u;  // the cutscene CJ is the host
             Cmd(0x04D7).I(rp.pedHandle).I(1).Run();  // FREEZE_CHAR_POSITION: no collision around it now
@@ -4325,7 +4525,7 @@ void HostSkipUpdate() {
     if (!CutsceneRunning() || NowMs() - g_skipSince > 15000) return CloseSkipVote(0xFF);  // over, or no answer
     if (!g_skipYes.count(Net().MyId()) || game::cam::Mode() != 17) return;  // MODE_FLYBY: the cutscene plays
     for (auto& [id, peer] : Net().Peers())
-        if (InHostWorld(id) && !g_skipYes.count(id)) return;
+        if (InHostWorld(id) && !SitsOut(id) && !g_skipYes.count(id)) return;
     LOGI("Cutscene skipped: everybody agreed");
     CloseSkipVote(0xFF);
     Call<0x5B1700>();  // CCutsceneMgr::SkipCutscene
@@ -4399,6 +4599,10 @@ void SeatWithHost() {
         return;
     }
     if (!nv || !Vehicles::Alive(*nv)) return;  // its copy comes with the next states near it
+    if (int type = nv->veh->VehicleSubClass(); !Cfg().missionCars && type != VEHICLE_TYPE_PLANE && type != VEHICLE_TYPE_HELI && type != VEHICLE_TYPE_BOAT) {
+        g_followVeh = 0;  // a car: we stay beside it, G gets us in
+        return;
+    }
     // All the partners are seated in the same moment (one CS_FOLLOW), each in its own game: the first free seat put two of
     // them on one (10.11 audit). Each takes the free seat of its rank, the first partner the first one; fewer seats, the last
     // one, and YieldClaimedSeat settles who keeps it.
@@ -4431,7 +4635,7 @@ void SeatWithHost() {
     LOGI("Seated in the host's vehicle %04X where its mission put it (seat %d)", nv->netId, seat);
 }
 
-// beside a vehicle by our place: the first partner at its right, the second at its left, the third behind it. The right
+// beside a vehicle by our place: the first partner at its right, the second at its left, the third behind it, the next ones at the third's sides and farther out. The right
 // side for all put two or three partners into one another (10.11 audit)
 CVector BesideVehicle(CVehicle* v, float apart) {
     CMatrix* m = v->Matrix();
@@ -4440,7 +4644,8 @@ CVector BesideVehicle(CVehicle* v, float apart) {
     if (place == 1) return m->right * -apart;
     if (place >= 2) {
         void* col = CallMethod<0x535300, void*>(v);  // CEntity::GetColModel: its box's least y is its back
-        return m->forward * ((col ? Field<float>(col, 0x04) : -2.5f) - 1.5f);
+        float side = (place % 2 ? 1.2f : -1.2f) * (float)((place - 1) / 2);
+        return m->forward * ((col ? Field<float>(col, 0x04) : -2.5f) - 1.5f) + m->right * side;
     }
     return m->right * apart;
 }
@@ -5617,7 +5822,8 @@ void BoardSide() {
             if (std::fabs(d.x) > 25.0f || std::fabs(d.y) > 25.0f || std::fabs(d.z) > 10.0f) continue;
             float h = b[3] * 0.0174533f;
             CVector ahead{-std::sin(h), std::cos(h), 0.0f}, across{std::cos(h), std::sin(h), 0.0f};
-            CVector at = booth - across * (0.8f + 0.7f * (float)PlaceRank(Net().MyId(), g_side.owner)) - ahead * 0.6f;
+            int place = PlaceRank(Net().MyId(), g_side.owner);  // rows of three
+            CVector at = booth - across * (0.8f + 0.7f * (float)(place % 3)) - ahead * (0.6f + 0.8f * (float)(place / 3));
             Players::Instance().GoTo(*owner, at, true);
             HoldUntilFloor(at);
             Cmd(0x0173).I(GetPedRef(me)).F(b[3]).Run();  // SET_CHAR_HEADING
@@ -5987,6 +6193,8 @@ void MissionsResync() {
     if (g_side.leadsSent) SendSide(SIDE_LEADS, 0xFF, g_side.name, 1);
     if (g_waitSent) SendWait(true);  // waiting at a marker: sent only on change, a partner new here has not seen it
     if (g_goalWaitSent) SendWait(true, true);
+    SendOut();  // before the mission it is about
+    if (g_vote.Now() == JoinVote::Phase::Asking) SendAsk(std::vector<uint8_t>(g_askSent), true);
     if (flow::InSharedWorld()) SendIplState();  // before this mission's own edits below
     if (!g_active) return;
     Writer w(proto::G_MISSION_START);
@@ -6016,6 +6224,16 @@ class Missions : public Module {
 public:
     const char* Name() const override { return "Missions"; }
     void OnPeerResync(uint8_t) override { MissionsResync(); }
+    bool OnCommand(const std::string& cmd, const std::vector<std::string>&) override {
+        if (cmd != "join" || !Net().Online()) return false;
+        if (SitsOut(Net().MyId()) || ((NowMs() < g_askUntil || g_hostWaits) && g_answered != 1)) {
+            g_answered = 1;
+            SendJoinAnswer(true);
+        } else {
+            ui::TheChat().AddSystem(TR("Сейчас нет миссии, которую вы пропускаете.", "There is no mission you are sitting out."));
+        }
+        return true;
+    }
 
     void OnInstallHooks() override {
         // CTheScripts::Process -> CRunningScript::Process, its only call. Not its entry: our jump there ended on 0x469F04,
@@ -6049,6 +6267,8 @@ public:
         Net().SetHandler(proto::G_BLIP, &HandleBlip);
         Net().SetHandler(proto::G_MARKER, &HandleMarkers);
         Net().SetHandler(proto::G_MISSION_WAIT, &HandleMissionWait);
+        Net().SetHandler(proto::G_MISSION_JOIN, &HandleJoin);
+        Net().skipMessage = &SkipMessage;
         Net().SetHandler(proto::G_CUTSCENE, &HandleCutscene);
         Net().SetHandler(proto::G_MISSION_POLICY, &HandlePolicy);
         Net().SetHandler(proto::G_MAP_EDIT, &HandleMapEdit);
@@ -6136,6 +6356,9 @@ public:
     void OnPeerLeave(uint8_t id) override {
         g_partnersAt.erase(id);
         g_callDeclined.erase(id);
+        g_vote.Left(id);  // the next player under its number is asked anew
+        g_sitOut.erase(id);
+        if (id == Net().HostId()) g_sitOut.clear(), g_askUntil = 0;
         std::erase(g_side.with, id);  // a shared side activity goes on without it
         if (id == Net().HostId()) g_side.hostLeads = false;
         if (id == g_side.inviteFrom) g_side.inviteFrom = 0xFF;
@@ -6180,6 +6403,7 @@ public:
         UndoPhoneHostMap();
         overlay::PutBackAll();
         Reset();
+        g_sitOut.clear();  // kept over a game's restart: the host's mission goes on without us
         g_atSent = 0;  // kept over a game's restart: the host learns the load is over from the change
         g_hostIplsAgainMs = 0;
     }
@@ -6220,6 +6444,9 @@ public:
                 Net().Send(proto::CH_RELIABLE, Writer(proto::G_MISSION_END));
             }
             if (g_waitSent) SendWait(false);
+            g_vote.Clear();
+            SendAsk({});
+            SendOut();
             if (g_hostScene) SendSceneEnd();
         }
         Reset();
@@ -6244,8 +6471,10 @@ private:
         g_waitSent = g_hostWaits = false;
         g_goalWait = {};
         g_goalWaitSent = g_hostWaitsGoal = false;
-        g_waitMs = g_goUntil = 0;
-        g_waitFor.clear(), g_waitAway.clear();
+        g_waitMs = 0;
+        g_waitFor.clear(), g_askSent.clear();
+        g_vote.Clear();
+        g_askUntil = 0;
         g_partnersAt.clear();
         g_callDeclined.clear();
         g_csState = 0;
@@ -6363,7 +6592,9 @@ private:
             }
         }
         g_active = active;
-        if (active) g_goUntil = 0;  // Y's start now was for this start: the next waits again
+        // the mission on its way is there, or over: who sat it out is in again. After the messages of its end, which are
+        // not for them
+        if (g_vote.Tick(active, NowMs())) SendOut();
         // a side activity's mission that passes a story step (the flight school is DESERT5, the driving school DSKOOL)
         // ends no host mission here: the partners still get the world it unlocked
         if (!active) {
@@ -6386,6 +6617,7 @@ private:
             if (waiting) LOGI("Mission marker at %.1f,%.1f: waiting for the partner (%s's trigger)", x, y, g_waitBy);
             else LOGI("Mission marker at %.1f,%.1f: not waiting any more", x, y);
             SendWait(waiting);
+            if (!waiting && g_vote.Cancel()) SendAsk({});  // the host walked off
         }
         // the same at a marker of the mission itself (ObjectiveAnswer)
         bool goalWaiting = active && g_goalWait.heldMs && NowMs() - g_goalWait.heldMs < 1000;
@@ -6444,7 +6676,7 @@ private:
         if (cs && !g_cutsceneOwn && scene::CurrentSpot(spot)) {  // the partner joins the scene (and its game takes the same spot)
             CEntity* cj = CutsceneCj();
             for (auto& [id, rp] : Players::Instance().All())
-                if (rp.ped) {
+                if (rp.ped && !SitsOut(id)) {
                     // the scene's interior, not the one its game reports: before its cutscene starts there and after
                     // it ends it is elsewhere, and a ped of another area is not drawn (it vanished from the scene)
                     if (cj) rp.ped->AreaCode() = cj->AreaCode();
@@ -6536,7 +6768,7 @@ std::string CutsceneSkipText(std::string& hint) {
     }
     std::vector<uint8_t> players{me};
     for (auto& [id, peer] : Net().Peers())
-        if (!Net().IsHost() || InHostWorld(id)) players.push_back(id);
+        if ((!Net().IsHost() || InHostWorld(id)) && !SitsOut(id)) players.push_back(id);
     std::string yes, wait;
     int yesCount = 0;
     for (uint8_t id : players) {
@@ -6615,6 +6847,7 @@ bool SideCallKey(bool yes) {
     }
     // our wait at a start point, or a partner's call from one, when the box shows it (see MissionWaitText)
     std::string hint;
+    if (!Net().IsHost() && SideCallText(hint).empty() && AnswerJoin(yes)) return true;
     if (Net().IsHost() && yes && SideCallText(hint).empty() && (StartNow() || SkipGoalWait())) return true;
     uint8_t id = Net().IsHost() && SideCallText(hint).empty() ? PartnerCalling() : 0xFF;
     if (id == 0xFF) return false;
@@ -6636,7 +6869,9 @@ std::string MissionWaitText(std::string& hint) {
         };
         if (g_waitSent) {
             std::string names = namesOf(g_waitFor);
-            if (!g_waitAway.empty()) hint = ui::AnswerHint(TR("начать сейчас", "start now"));
+            hint = ui::AnswerHint(TR("начать без них", "start without them"));
+            if (uint32_t left = g_vote.SecondsLeft(NowMs()); left && !names.empty())
+                return Format(TR("Ждём %s (%u с)", "Waiting for %s (%u s)"), names.c_str(), (unsigned)left);
             if (!names.empty()) return Format(TR("Ждём %s", "Waiting for %s"), names.c_str());
             return many ? TR("Ждём напарников", "Waiting for your partners") : TR("Ждём напарника", "Waiting for your partner");
         }
@@ -6653,7 +6888,12 @@ std::string MissionWaitText(std::string& hint) {
         return Format(TR("%s ждёт вас у маркера миссии", "%s is waiting for you at the mission marker"), Net().PeerName(id).c_str());
     }
     std::string host = Net().PeerName(Net().HostId());
-    if (g_hostWaits) return Format(TR("%s ждёт вас у маркера миссии", "%s is waiting for you at the mission marker"), host.c_str());
+    if (NowMs() < g_askUntil && g_answered < 0) {
+        hint = ui::AnswerHint(TR("да", "yes"), TR("нет", "no"));
+        return Format(TR("%s начинает миссию. Идёте? (%u с)", "%s is starting a mission. Join? (%u s)"), host.c_str(),
+                      (unsigned)((g_askUntil - NowMs() + 999) / 1000));
+    }
+    if (g_hostWaits && g_answered != 0) return Format(TR("%s ждёт вас у маркера миссии", "%s is waiting for you at the mission marker"), host.c_str());
     if (g_hostWaitsGoal) return Format(TR("%s ждёт вас у цели", "%s is waiting for you at the objective"), host.c_str());
     if (g_atSent == PW_AT) return Format(TR("Ждём %s у маркера миссии", "Waiting for %s at the mission marker"), host.c_str());
     return "";
@@ -6749,6 +6989,7 @@ std::string MissionTitleShown() {
     if (!core::IsOnMission() && HostMissionName().empty()) g_titleShown.clear();  // no title left over for the next one
     return g_titleShown;
 }
+bool SitsOut(uint8_t id) { return Net().Online() && g_sitOut.count(id) != 0; }
 bool SceneWatched() { return g_watching; }
 // g_cutsceneCj: while the host's cutscene loads here (CS_LOAD), before g_csState is set. Its sound track is chosen in that
 // load (skin::SceneCjModel), and the partner heard the voice of its own skin, not the host's (12.11)

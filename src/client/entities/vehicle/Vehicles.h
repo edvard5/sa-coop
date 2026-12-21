@@ -116,6 +116,12 @@ public:
     // The host's mission cleared an area: the other players' empty cars there go from this game at once (their copies
     // are mission cars here, CLEAR_AREA left them). Returns their ids for the owners (G_VEH_CLEAR).
     std::vector<uint16_t> ClearMirrors(const game::CVector& at, float radius);
+    // The players' own cars outlive a mission's CLEAR_AREA, all but the ones on the very spot it clears for its own
+    // (kMissionSpot): the cars everybody came in vanished at the mission's start, in a clear of up to 10 km (20.12.2026).
+    // This game's are made mission cars for the game's clear and given back their kind after it (Unshield).
+    static constexpr float kMissionSpot = 12.0f;
+    std::vector<std::pair<int, uint8_t>> ShieldPlayerCars(const game::CVector& at, float radius);
+    void Unshield(const std::vector<std::pair<int, uint8_t>>& shielded);
 
 private:
     VehicleSpawn SpawnOf(const NetVehicle& nv) const;
@@ -166,6 +172,10 @@ private:
     uint8_t m_keptBy = 0;               // what it was created by before
     int8_t m_lastArea = 0;
     std::set<int> m_heldNoGround;       // handles of our cars HoldCarsWithoutGround froze
+    std::map<uint16_t, uint64_t> m_playerCars;  // the cars a player drove or rode in, and when last (NotePlayerCars)
+    void NotePlayerCars(game::CPlayerPed* me);
+    // a player's car the clear leaves: one of theirs from the last half hour, off the mission's own spot
+    bool SparedByClear(uint16_t id, game::CVehicle* v, const game::CVector& at, float radius) const;
     uint64_t m_groundCheckMs = 0;
 };
 

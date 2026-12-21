@@ -10,6 +10,8 @@ namespace coop::ui {
 // (they are its own yes and no to people in the street, and answer the calls too: core::PadAnswers). No `no`: Y alone
 std::string AnswerHint(const char* yes, const char* no = nullptr);
 
+std::string KeyName(int vk);  // a key as the player knows it: "T", "Tab", "F3"
+
 // Window-procedure level input. The game reads the keyboard only through window messages
 // (WM_KEYDOWN/UP) and the mouse through DirectInput, so:
 //  * keyboard capture = swallowing the messages;

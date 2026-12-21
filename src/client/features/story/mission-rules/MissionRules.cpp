@@ -109,7 +109,7 @@ void DeconTurn(void* script) {
     static unsigned turn = 0;
     std::vector<int32_t> cars;
     for (auto& [id, rp] : Players::Instance().All())
-        if (rp.ped && rp.hasState && rp.ped->InVehicle()) cars.push_back(rp.pedHandle);
+        if (rp.ped && rp.hasState && !SitsOut(id) && rp.ped->InVehicle()) cars.push_back(rp.pedHandle);
     if (cars.empty()) return;
     unsigned k = turn++ % (unsigned)(cars.size() + 1);
     if (k < cars.size()) g_stretch = {script, cars[k], kDeconFrom, kDeconTo, nullptr, 0xFF};
@@ -733,7 +733,7 @@ int Answer(void* script, void* handler, int command, const uint8_t* ip) {
     bool written = spot && spot->written;
     if (Ask(script, handler, command, ip, own, written)) return -1;  // our player does: the game's own answer
     for (auto& [id, rp] : Players::Instance().All()) {
-        if (!rp.ped || !rp.hasState || (rp.state.flags & OnFootState::F_DEAD) || !Ask(script, handler, command, ip, rp.pedHandle, written))
+        if (!rp.ped || !rp.hasState || SitsOut(id) || (rp.state.flags & OnFootState::F_DEAD) || !Ask(script, handler, command, ip, rp.pedHandle, written))
             continue;
         if (spot && spot->until) g_stretch = {script, rp.pedHandle, spot->at - spot->start, spot->until - spot->start, spot, id};
         // in the log once a while (a loop asks every frame): the partners of "Cop Wheels" could not load a bike, no log

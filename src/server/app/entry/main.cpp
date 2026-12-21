@@ -42,7 +42,7 @@ static void WriteDefaultConfig(const std::wstring& path) {
         "port = 7788\r\n"
         "; Оставьте пустым, если пароль не нужен.\r\n"
         "password =\r\n"
-        "; Сколько игроков в игре: от 2 до 4.\r\n"
+        "; Сколько игроков в игре: от 2 до 8.\r\n"
         "max_players = 2\r\n"
         "; Ник игрока, который всегда будет хостом. Если пусто, хостом становится тот, кто зашёл первым.\r\n"
         "host =\r\n"
@@ -106,10 +106,10 @@ static int ProbeAudio() {
     WAVEFORMATEX f{};
     f.wFormatTag = WAVE_FORMAT_PCM;
     f.nChannels = 1;
-    f.nSamplesPerSec = 16000;
+    f.nSamplesPerSec = 48000;  // as the mod opens them (features/voice)
     f.wBitsPerSample = 16;
     f.nBlockAlign = 2;
-    f.nAvgBytesPerSec = 32000;
+    f.nAvgBytesPerSec = 96000;
     HWAVEIN in = nullptr;
     if (waveInOpen(&in, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) waveInClose(in);
     HWAVEOUT out = nullptr;

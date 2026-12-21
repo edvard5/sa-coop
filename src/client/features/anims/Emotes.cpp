@@ -553,8 +553,10 @@ void PlayStage(CPlayerPed* me, const std::string& anim, bool loop, bool hold, co
     bool part = g_run.flags & PART, moves = g_run.flags & MOVES;
     // TASK_PLAY_ANIM / TASK_PLAY_ANIM_SECONDARY: ped, animation, block, blend, loop, lock X, lock Y, hold the last frame,
     // time (-1: as long as it goes). The locks move CJ with the animation's root: a flip played in place went metres off
-    // and sprang back at its end
-    Cmd(part ? 0x0A1A : 0x0605).I(GetPedRef(me)).S(anim.c_str()).S(block.c_str()).F(4.0f).I(loop).I(moves).I(moves).I(hold).I(-1).Run();
+    // and sprang back at its end. One that moves him (the flips, parkour) is the non-interruptable command's: in the air
+    // the game's fall took him out of it into its falling animation at once (21.12.2026, the players' wish); a fall still
+    // follows once the animation is over, and Space, F or a move still stops it (StopByPlayer clears the tasks)
+    Cmd(part ? 0x0A1A : moves ? 0x0812 : 0x0605).I(GetPedRef(me)).S(anim.c_str()).S(block.c_str()).F(4.0f).I(loop).I(moves).I(moves).I(hold).I(-1).Run();
     g_run.sinceMs = NowMs();
     g_run.at = g_run.total = 0;
 }

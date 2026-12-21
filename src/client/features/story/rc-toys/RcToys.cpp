@@ -206,9 +206,17 @@ void TakeAway(CPlayerPed* me) {
     LOGI("Zero's mission: our toy or turret taken away (the host's part is over)");
 }
 
+// where in the 12 spots round the host's each partner's search begins: a third of the circle apart, the next
+// three partners between those, the seventh in a gap left
+int FirstSpot() {
+    static const int kFirst[] = {0, 4, 8, 2, 6, 10, 1};
+    static_assert(std::size(kFirst) == proto::kMaxPlayers - 1);
+    return kFirst[std::clamp(PartnerRank(Net().MyId()), 0, proto::kMaxPlayers - 2)];
+}
+
 // beside the host's turret: the roof's floor as high as the turret's, room for CJ
 bool TurretSpot(CVector& out) {
-    int first = std::max(PartnerRank(Net().MyId()), 0) * 4;  // the next partners begin elsewhere round the host's
+    int first = FirstSpot();
     for (float r : {2.5f, 3.5f, 1.8f})
         for (int k = 0; k < 12; ++k) {
             float a = (float)(k + first) * 0.5235988f;
@@ -261,7 +269,7 @@ void GiveTurret(CPlayerPed* me) {
 // (31.10, the fourth test).
 bool ToyPlace(CVector& out) {
     float below = g_phase.area ? 7.0f : 1.5f;
-    int first = std::max(PartnerRank(Net().MyId()), 0) * 4;
+    int first = FirstSpot();
     for (float r : {6.0f, 4.0f, 8.0f})
         for (int k = 0; k < 12; ++k) {
             float a = g_phase.heading * 0.0174533f + (float)(k + first) * 0.5235988f;
@@ -437,7 +445,7 @@ void Handle(uint8_t from, Reader& r) {
     Vec3 a = r.Vec();
     p.heading = r.F32();
     p.area = r.I8();
-    if (!r.Ok() || op != OP_PHASE || from != Net().HostId() || Net().IsHost() ||
+    if (!r.Ok() || op != OP_PHASE || from != Net().HostId() || Net().IsHost() || SitsOut(Net().MyId()) ||
         (p.on && p.model != kBaron && p.model != kGoblin && p.model != kMinigun) ||
         !std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(a.z) || !std::isfinite(p.heading) || (p.area != 0 && p.area != 10))
         return;

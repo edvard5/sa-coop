@@ -26,6 +26,7 @@
 #include "entities/player/Players.h"
 #include "entities/session/Flow.h"
 #include "shared/api/net-session/Session.h"
+#include "shared/config/Config.h"
 #include "shared/game/Game.h"
 #include "shared/game/Script.h"
 #include "shared/lib/core/Core.h"
@@ -367,6 +368,10 @@ void StartLowrider(int16_t track, const CVector& hostCar, float heading) {
     bool loaner = false;
     if (CVehicle* v = me->InVehicle() ? me->Vehicle() : nullptr; v && v->Driver() == me && Cmd(0x0803).I(GetVehicleRef(v)).Run())
         car = GetVehicleRef(v);  // DOES_CAR_HAVE_HYDRAULICS: its own lowrider
+    if (car < 0 && !Cfg().missionCars) {  // no lowrider of ours: we watch
+        LOGI("Lowrider contest: our player has no lowrider and watches");
+        return;
+    }
     if (car < 0) {
         if (!IsModelLoaded(kLoanerModel)) LoadModelNow(kLoanerModel);  // behind the host's black screen
         Cmd(0x00A5).I(kLoanerModel).F(at.x).F(at.y).F(at.z).Out(&car).Run();  // CREATE_CAR

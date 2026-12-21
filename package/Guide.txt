@@ -3,7 +3,7 @@ SA:COOP - how to play together
 
 Эта же инструкция на русском: Инструкция.txt
 
-With this mod two, three or four players go through the story of GTA San Andreas together.
+With this mod two to eight players go through the story of GTA San Andreas together.
 One player creates the game. That is the host: the story runs on their save, and they start
 the missions. The others join over the internet. Everyone has their own CJ, money, weapons
 and skills. There is also a version for Android phones. Phones and PCs play together.
@@ -63,7 +63,7 @@ Good to know:
 2. HOST A GAME
 --------------
   1) Press F9 and open the "Host a game" tab.
-  2) Choose a save and the number of players: 2, 3 or 4. If you are already playing, your
+  2) Choose a save and the number of players: 2 to 8. If you are already playing, your
      friends join your current game.
   3) Press "Start the server". If Windows asks whether to allow changes to this computer,
      press "Yes". The mod adds its server to the firewall. Without that your friend will
@@ -196,8 +196,14 @@ is off, forward port 7788 (UDP and TCP) to the host's computer in the router.
   G                   get in as a passenger. If you stand on a car, hold on to it
   Y and N             yes and no to a question in the middle of the screen
   F2                  players: money, giving money or a weapon, voice volume
+  F3                  phone: call a player, hang up during a call
+  Tab and Backspace   while your phone rings: answer and decline
+  Tab in a call       speaker: those near you hear the call and are heard in it
   U                   animations
   F4                  skins
+  H                   in a house of your own: the weapon stash
+  F6                  car shop: buy a car, have your cars delivered
+  F5                  at the water's edge: fish, then F5 again when the marker is in the green
   F7                  hide the interface and bring it back
   Right mouse button  in a car with a gun: lean out and aim, fire with the left button
   Enter and Esc       in a cutscene: skip it or keep watching
@@ -208,13 +214,36 @@ is off, forward port 7788 (UDP and TCP) to the host's computer in the router.
   On a gamepad: hold Triangle for half a second to get in as a passenger, D-pad right is yes,
   D-pad left is no.
 
-  The keys T, G, F2 and B are changed in the F9 window, button "Keys". There you also choose
-  how the microphone works: while the key is held, by a press, always or never. The farther
-  away your friend is, the quieter you hear them.
+  Houses are each player's own: what you buy is yours, your friends see it for sale and can
+  buy one of their own. They can come in with you as guests, but save only in their own
+  houses. Each of your houses has its own weapon stash (H inside): click a weapon to put it
+  in or take it out. The host hands the houses bought before this version to their buyers:
+  inside the house, /house give name. /house lists who owns what.
+
+  The car shop (F6, outdoors, not during a mission) sells every road car, bike and truck at
+  the game's own price. It is delivered by the road near you, and each later delivery costs
+  $100. One of your cars is out at a time. Tune it at Transfender, Loco Low Co. or Wheel Arch
+  Angels, or respray it: it comes back like that every time. If it is destroyed, repair it in
+  the shop for 15% of its price before it can be delivered again.
+
+  The keys T, G, F2, B and the phone's are changed in the F9 window, button "Settings".
+  Its "Voice" tab sets the microphone: while the key is held, by a press, by itself when you
+  talk, always or never. For "by itself" move the slider "Opens at" so that the bar under it
+  turns green only when you talk. Noise suppression and the quality are there too. All voices
+  are equally loud and follow the SFX volume of the game's menu.
+  The farther away your friend is, the quieter you hear them, and past 60 m or in another
+  building you do not hear them at all. Call them with F3: on the phone you hear each other
+  anywhere. Hold B to talk on the phone too, unless the microphone is always on.
 
 Chat commands:
   /tp                 teleport to your friend. They answer Y or N
   /tphere             bring your friend to you. They answer Y or N too
+  /call 2             call player 2, /hangup ends the call
+  /convoy             call an armoured truck now. One also turns up by itself every 8-15
+                      minutes somewhere in a town: the chat names the district and the radar
+                      marks the area. Take it to the drop in another town while gangs attack
+                      it. The pay is split by everybody at the drop
+  /fish               the biggest catches of the session
   /anims 201          play the animation with this number
   /blip red           colour of your mark: white, red, green, yellow or your own like FF8800
   /players            who is in the game
@@ -227,11 +256,14 @@ Chat commands:
 
 6. MISSIONS
 -----------
-  * The host starts a mission. It begins when everyone stands in the marker.
-  * If someone is far away, the host presses Y and brings them over. If your friend is in the
-    marker first, the host presses Y and appears next to them.
+  * The host starts a mission by standing in its marker. Friends who are not there are asked:
+    Y joins and brings you over, N leaves you out. No answer in 30 seconds is N.
+  * The host can press Y and start without those who have not answered. If your friend is in
+    the marker first, the host presses Y and appears next to them.
+  * If you said N, you play on freely, with no texts, cutscenes or reward of that mission.
+    Changed your mind? Type /join in the chat. Before the next mission you are asked again.
   * Objectives, marks and cutscenes are the same for everyone. Texts are in the language of
-    each player's game. Everyone gets the reward.
+    each player's game. Everyone in the mission gets the reward.
   * Enemies attack everyone, and anyone can kill them.
   * If the host has reached the objective and a friend is still on the way, not farther than
     300 m from it, the mission waits up to 45 seconds. The host can press Y and not wait.
@@ -245,12 +277,14 @@ Chat commands:
     everything.
 
 What a friend does in special missions:
-  * If there is no seat in the host's car or plane, the friend gets one like it.
+  * Cars: bring your own, or get into the host's with G. None appears by itself, and nobody
+    is put into one. To have that back, write mission_cars = 1 under [game] in coop.ini.
   * Toreno: the friend has their own plane, helicopter and jetpack.
   * Zero: the friend has their own minigun or RC toy. F brings them back to CJ.
-  * Shooting from a helicopter or a car: the friend shoots from the other side.
+  * Shooting from a helicopter: the friend shoots from the other side.
   * House robbery with Ryder: everyone carries crates. F picks a crate up.
-  * Lowriders and the beach dance: the friend's points go into the same score.
+  * Lowriders and the beach dance: the friend's points go into the same score. For the
+    lowriders come in a car with hydraulics of your own.
 
 
 7. SIDE JOBS, RACES AND CONTESTS
@@ -379,7 +413,8 @@ line is not there, add it.
   partner_arrow = 0     a dot on the radar instead of the arrow
 
   [voice]
-  proximity = 2         do not hear a friend farther than 60 m or in another building
+  proximity = 3         a friend far away is quieter, but always heard
+  proximity = 0         everyone at the same volume
 
   [discord]
   enabled = 0           do not show your Discord friends that you are playing

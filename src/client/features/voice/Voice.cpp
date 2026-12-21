@@ -1,14 +1,16 @@
-// Voice chat: push-to-talk (or always on) capture with WinMM, 16 kHz mono, 20 ms frames, IMA ADPCM
-// (~68 kbit/s), sent unreliable on the voice channel. Every remote player gets its own waveOut stream
-// with a small jitter buffer; the volume fades with distance down to a "radio" floor.
+// Voice chat: capture with WinMM (push to talk, voice activation or always on), 48 kHz mono, 20 ms frames, cleaned of noise
+// (RNNoise) and sent in Opus (Mic.h), unreliable, on the voice channel. Every remote player gets its own waveOut stream
+// with a small jitter buffer; the volume fades with distance (Sound.h). The player ours talks to on the phone is heard at any
+// distance, through a phone's narrow band, and the phone's ring and dial tones play here too.
 // WinMM runs without callbacks, polled every 5 ms by a thread of its own (8 x 20 ms of capture headroom). A WinMM call
 // blocks for a second now and then (waveInAddBuffer, on a player's machine with nobody talking): polled on the game's
-// thread, the whole game stood still that long, the lags of 1-2 s players reported. The game's thread only encodes,
-// sends and queues what it heard.
+// thread, the whole game stood still that long, the lags of 1-2 s players reported. The capture is cleaned
+// and encoded on that thread too, the game's only sends it, decodes and queues what it heard.
 #include "features/voice/Voice.h"
 
 #include <windows.h>
 #include <mmsystem.h>
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <array>
@@ -26,8 +28,10 @@
 #include "common/lib/ini/Ini.h"
 #include "common/lib/log/Log.h"
 #include "common/lib/util/Util.h"
+#include "entities/call/Call.h"
 #include "entities/player/Players.h"
-#include "features/voice/Adpcm.h"
+#include "features/voice/Mic.h"
+#include "features/voice/Sound.h"
 #include "shared/api/net-session/Session.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
@@ -38,16 +42,19 @@
 namespace coop {
 
 namespace {
-constexpr int kRate = 16000, kFrame = 320;  // 20 ms
+using voice::Frame, voice::kFrame;
+constexpr int kRate = voice::kSampleRate;
 constexpr int kInBuffers = 8, kOutBuffers = 16;
+constexpr size_t kMaxCaptured = 16;
 constexpr size_t kMaxQueue = 12;  // 240 ms: older audio is dropped
 constexpr size_t kStartQueue = 3;  // 60 ms of buffering before a stream starts
-using Frame = std::array<int16_t, kFrame>;
+constexpr uint8_t kToneStream = 0xFE;  // the phone's tones: a stream of their own beside the players' (ids 0 to 7)
+constexpr size_t kToneQueue = 6;
 // the microphone's icon (ui/microphone.svg, in coop.rc as MICROPHONE): a character of the fonts (ui::kMicIcon)
 using ui::kMicIcon;
 using ui::kMicIconUtf8;
 
-WAVEFORMATEX Format16k() {
+WAVEFORMATEX PcmFormat() {
     WAVEFORMATEX f{};
     f.wFormatTag = WAVE_FORMAT_PCM;
     f.nChannels = 1;
@@ -104,16 +111,6 @@ void SaveMixer() {
 
 void MixerChanged() { g_mixer.dirty = true, g_mixer.changedMs = NowMs(); }
 
-// Louder than the player sent it: up to 0.6 of full scale as it is, then bent towards full scale. The clamp below 100 %
-// never cuts (the sender's samples are in range), above it a hard cut crackled.
-int16_t Limited(float v) {
-    constexpr float kKnee = 0.6f * 32767.0f, kRoom = 32767.0f - kKnee;
-    float a = std::fabs(v);
-    if (a <= kKnee) return (int16_t)v;
-    float out = kKnee + kRoom * std::tanh((a - kKnee) / kRoom);
-    return (int16_t)(v < 0.0f ? -out : out);
-}
-
 // a remote player's playback device: the audio thread's alone
 struct Output {
     HWAVEOUT out = nullptr;
@@ -144,6 +141,18 @@ struct Heard {
     uint16_t lastSeq = 0;
     bool hasSeq = false;
     uint64_t lastHeardMs = 0;
+    uint64_t lastAudibleMs = 0;  // not too far away to hear
+    bool phone = false;          // on the phone with us: through its band
+    voice::PhoneBand band;
+    voice::Ear ear;
+    float volume = -1.0f;  // its last frame's: the next one goes over to its own from it
+};
+
+// a frame of the microphone, worked through on the audio thread
+struct Captured {
+    std::vector<voice::Packet> packets;  // to send
+    float power = 0.0f;                  // the raw samples' mean square
+    bool wanted = false;                 // the player means to be heard (or a voice would be)
 };
 
 class Voice : public Module {
@@ -174,10 +183,13 @@ public:
     void OnSessionEnd() override {
         m_wantMic = false;
         m_transmitting = false;
+        m_keyHeld = false;
+        m_talk = voice::Talk::Silent;
         m_heard.clear();
         std::lock_guard<std::mutex> lock(m_mx);
         m_captured.clear();
         for (auto& [id, in] : m_incoming) in.gone = true;
+        m_tone = call::Tone::None;
     }
     void OnPeerLeave(uint8_t id) override {
         m_heard.erase(id);
@@ -202,6 +214,7 @@ public:
                                       "Voice chat is off: the Windows sound driver crashes when the microphone opens. Update the sound driver."));
         }
         PumpCapture();
+        PumpTone();
         if (m_rxFrames && NowMs() - m_rxLogMs > 5000) {
             m_rxLogMs = NowMs();
             LOGI("Voice: %d frames received, rms %.0f", m_rxFrames, std::sqrt(m_rxEnergy / (m_rxFrames * (double)kFrame)));
@@ -220,7 +233,7 @@ public:
             y += g.LineHeight(ui::FONT_SMALL);
         }
         for (auto& [id, heard] : m_heard)  // who is heard now, wherever they are (the name tag needs them in sight)
-            if (Speaking(id)) {
+            if (NowMs() - heard.lastAudibleMs < 300) {
                 g.Text(ui::FONT_SMALL, 24 * s, y, ui::TalkingMark() + Net().PeerName(id), 0xFFFFFFFF, ui::TEXT_OUTLINE);
                 y += g.LineHeight(ui::FONT_SMALL);
             }
@@ -231,6 +244,12 @@ public:
         return it != m_heard.end() && NowMs() - it->second.lastHeardMs < 300;
     }
     bool Transmitting() const { return m_transmitting; }
+    VoiceMeter Meter() {
+        if (!Cfg().voiceEnabled || m_testTone || m_audioOk < 0) return {};
+        m_meterMs = NowMs();
+        StartAudioThread();
+        return {m_micOpen, m_level};
+    }
 
     static Voice& Instance() {
         static Voice v;
@@ -242,6 +261,7 @@ private:
         if (m_threadStarted) return;
         m_threadStarted = true;
         std::thread([this] {
+            _mm_setcsr(_mm_getcsr() | 0x8040);  // tiny numbers are zero: the filters' tails in silence are slow otherwise
             m_audioOk = ProbeAudio() ? 1 : -1;
             while (m_audioOk > 0) {
                 Sleep(5);
@@ -277,7 +297,7 @@ private:
 
     // ---- the audio thread
     bool OpenMic() {
-        WAVEFORMATEX f = Format16k();
+        WAVEFORMATEX f = PcmFormat();
         UINT dev = Cfg().micDevice < 0 ? WAVE_MAPPER : (UINT)Cfg().micDevice;
         MMRESULT r = waveInOpen(&m_hin, dev, &f, 0, 0, CALLBACK_NULL);
         if (r != MMSYSERR_NOERROR) {
@@ -299,11 +319,16 @@ private:
             CloseMic();
             return false;
         }
-        LOGI("Voice: microphone open (push to talk: key %02X%s)", Cfg().voiceKey, Cfg().voiceAlwaysOn ? ", always on" : "");
+        m_micOpen = true;
+        LOGI("Voice: microphone open (%s, key %02X, noise suppression %d, %d kbit/s)",
+             Cfg().voiceActivation ? Format("opens at %d dB", Cfg().voiceLevel).c_str() : Cfg().voiceAlwaysOn ? "always on" : "push to talk",
+             Cfg().voiceKey, Cfg().noiseSuppression, Cfg().voiceKbit);
         return true;
     }
 
     void CloseMic() {
+        m_micOpen = m_gateOpen = false;
+        m_level = voice::kQuietDb;
         if (!m_hin) return;
         waveInReset(m_hin);
         for (WAVEHDR& h : m_inHdr)
@@ -313,7 +338,8 @@ private:
     }
 
     void CaptureWork() {
-        if (!m_wantMic) {
+        bool metered = NowMs() - m_meterMs < 500;
+        if (!m_wantMic && !metered) {
             CloseMic();
             m_micTriedMs = 0;
             return;
@@ -321,7 +347,7 @@ private:
         if (!m_hin) {
             // at the session's start, then again every 3 s while the key is held: the microphone may be plugged in or
             // allowed later
-            if (m_micTriedMs && (!m_keyHeld || NowMs() - m_micTriedMs < 3000)) return;
+            if (m_micTriedMs && ((!m_keyHeld && !metered) || NowMs() - m_micTriedMs < 3000)) return;
             bool retry = m_micTriedMs != 0;
             m_micTriedMs = NowMs();
             if (!OpenMic() && retry) m_micFailed = true;  // the game's thread tells the player
@@ -335,15 +361,16 @@ private:
             WAVEHDR& h = m_inHdr[m_nextIn];
             if (!(h.dwFlags & WHDR_DONE)) break;
             m_inMs = NowMs();
-            {
+            if (h.dwBytesRecorded == sizeof(m_inBuf[m_nextIn])) {
+                Frame f;
+                memcpy(f.data(), m_inBuf[m_nextIn], sizeof f);
+                voice::Talk talk = m_talk;
+                Captured c = WorkThrough(m_mic, f, talk, Cfg().noiseSuppression, Cfg().micGain);
+                m_level = m_mic.Level();
+                m_gateOpen = m_mic.Open();
                 std::lock_guard<std::mutex> lock(m_mx);
-                if (h.dwBytesRecorded == sizeof(m_inBuf[m_nextIn])) {
-                    m_captured.emplace_back();
-                    memcpy(m_captured.back().data(), m_inBuf[m_nextIn], sizeof(m_inBuf[m_nextIn]));
-                    while (m_captured.size() > (size_t)kInBuffers) m_captured.pop_front();
-                } else {
-                    m_captureGap = true;
-                }
+                m_captured.push_back(std::move(c));
+                while (m_captured.size() > kMaxCaptured) m_captured.pop_front();
             }
             h.dwFlags &= ~WHDR_DONE;
             h.dwBytesRecorded = 0;
@@ -355,6 +382,16 @@ private:
             CloseMic();
             m_micTriedMs = NowMs();
         }
+    }
+
+    static Captured WorkThrough(voice::Mic& mic, const Frame& f, voice::Talk talk, bool clean, float gain) {
+        Captured c;
+        double e = 0;
+        for (int16_t v : f) e += (double)v * v;
+        c.power = (float)(e / kFrame);
+        c.wanted = talk != voice::Talk::Silent;
+        c.packets = mic.Process(f, {talk, clean, gain, (float)Cfg().voiceLevel, Cfg().voiceKbit});
+        return c;
     }
 
     void PlaybackWork() {
@@ -391,7 +428,7 @@ private:
             }
             if (!o.out) {
                 if (take.empty()) continue;
-                WAVEFORMATEX f = Format16k();
+                WAVEFORMATEX f = PcmFormat();
                 UINT dev = Cfg().speakerDevice < 0 ? WAVE_MAPPER : (UINT)Cfg().speakerDevice;
                 if (waveOutOpen(&o.out, dev, &f, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
                     o.out = nullptr;
@@ -439,15 +476,19 @@ private:
     }
 
     void PumpCapture() {
-        m_transmitting = Cfg().voiceEnabled && PushToTalk();  // the indicator shows the key even without a microphone
-        m_keyHeld = m_transmitting;
+        bool activated = Cfg().voiceActivation && !m_testTone, wanted = Cfg().voiceEnabled && (activated || PushToTalk());
+        // the indicator shows the key even without a microphone, and the voice activation when it has heard a voice
+        m_transmitting = wanted && (!activated || m_gateOpen);
+        m_keyHeld = wanted;
+        m_talk = !wanted ? voice::Talk::Silent : activated ? voice::Talk::Activated : voice::Talk::Open;
         if (m_testTone) {
             uint64_t now = NowMs();
             if (now - m_toneMs > 200) m_toneMs = now;
             for (; now - m_toneMs >= 20; m_toneMs += 20) {  // a frame every 20 ms
-                int16_t pcm[kFrame];
-                for (int k = 0; k < kFrame; ++k, ++m_tonePhase) pcm[k] = (int16_t)(8000 * std::sin(m_tonePhase * 0.1727876f));
-                Send(pcm);
+                Frame f;
+                for (int k = 0; k < kFrame; ++k, ++m_tonePhase)
+                    f[k] = (int16_t)(8000 * std::sin(6.2831853f * 440.0f * (float)(m_tonePhase % kRate) / kRate));
+                Send(WorkThrough(m_toneMic, f, voice::Talk::Open, false, 1.0f));
             }
             LogSent();
             return;
@@ -457,61 +498,81 @@ private:
             ui::TheChat().AddError(TR("Не удалось открыть микрофон. Проверьте, что он подключён, а в Windows разрешён доступ к микрофону для классических приложений.",
                                       "Could not open the microphone. Check that it is plugged in and that Windows lets desktop apps use the microphone."));
         }
-        std::deque<Frame> frames;
-        bool gap;
+        std::deque<Captured> frames;
         {
             std::lock_guard<std::mutex> lock(m_mx);
             frames.swap(m_captured);
-            gap = m_captureGap;
-            m_captureGap = false;
         }
-        if (gap) m_enc = {};
-        for (Frame& f : frames) {
-            if (m_transmitting) Send(f.data());
-            else m_enc = {};  // a new talk spurt starts from silence
-        }
+        if (Cfg().voiceEnabled)
+            for (const Captured& c : frames) Send(c);
         LogSent();
     }
 
-    void Send(int16_t* pcm) {
-        float gain = Cfg().micGain;
-        for (int k = 0; k < kFrame; ++k) {
-            if (gain != 1.0f) pcm[k] = (int16_t)std::clamp(pcm[k] * gain, -32768.0f, 32767.0f);
-            m_txEnergy += (double)pcm[k] * pcm[k];
+    // our phone's ring, or the other one's as its caller hears it: a stream kept a few frames ahead
+    void PumpTone() {
+        call::Tone tone = call::Sounding();
+        if (tone != m_tone) {
+            m_tone = tone;
+            m_toneAt = 0;
+            std::lock_guard<std::mutex> lock(m_mx);
+            if (auto it = m_incoming.find(kToneStream); it != m_incoming.end()) it->second.queue.clear(), it->second.gone = true;
+            if (tone != call::Tone::None) return;  // the old one's device closes first (PlaybackWork)
         }
-        ++m_txFrames;
-        std::vector<uint8_t> data = adpcm::Encode(pcm, kFrame, m_enc);
-        Writer w(proto::G_VOICE);
-        w.U16(m_seq++);
-        w.Bytes(data.data(), data.size());
-        Net().Send(proto::CH_VOICE, w);
+        if (tone == call::Tone::None) return;
+        StartAudioThread();
+        if (m_audioOk <= 0) return;
+        std::lock_guard<std::mutex> lock(m_mx);
+        if (auto it = m_incoming.find(kToneStream); it != m_incoming.end() && it->second.gone) return;
+        auto& queue = m_incoming[kToneStream].queue;
+        while (queue.size() < kToneQueue) {
+            Frame f;
+            for (int k = 0; k < kFrame; ++k, ++m_toneAt) {
+                float v = tone == call::Tone::Ring ? voice::RingSample(m_toneAt) : voice::RingbackSample(m_toneAt);
+                f[k] = (int16_t)(std::clamp(v * Cfg().voiceVolume * SfxVolume(), -1.0f, 1.0f) * 32767.0f);
+            }
+            queue.push_back(f);
+        }
+    }
+
+    void Send(const Captured& c) {
+        if (c.wanted) m_txEnergy += c.power, ++m_txFrames;
+        for (const voice::Packet& p : c.packets) {
+            ++m_txPackets;
+            m_txBytes += p.size();
+            Writer w(proto::G_VOICE);
+            w.U16(m_seq++);
+            w.Bytes(p.data(), p.size());
+            Net().Send(proto::CH_VOICE, w);
+        }
     }
 
     // what the microphone gives: a privacy block in Windows records pure silence
     void LogSent() {
         if (!m_txFrames || NowMs() - m_txLogMs < 5000) return;
         m_txLogMs = NowMs();
-        double rms = std::sqrt(m_txEnergy / (m_txFrames * (double)kFrame));
-        LOGI("Voice: %d frames sent, rms %.0f", m_txFrames, rms);
+        double rms = std::sqrt(m_txEnergy / m_txFrames);
+        if (m_txPackets) LOGI("Voice: %d frames sent of %d, %.0f kbit/s, the microphone's rms %.0f", m_txPackets, m_txFrames, m_txBytes * 0.4 / m_txPackets, rms);
         if (rms < 1.0 && m_txFrames >= 100 && !m_silenceWarned) {
             m_silenceWarned = true;
             ui::TheChat().AddError(TR("Микрофон передаёт тишину. Проверьте, что в Windows разрешён доступ к микрофону для классических приложений, а нужный микрофон выбран устройством записи по умолчанию.",
                                       "The microphone sends only silence. Check that Windows lets desktop apps use the microphone and that the right one is the default recording device."));
         }
-        m_txFrames = 0;
+        m_txFrames = m_txPackets = 0;
+        m_txBytes = 0;
         m_txEnergy = 0;
     }
 
     void Handle(uint8_t from, Reader& r) {
         uint16_t seq = r.U16();
         std::vector<uint8_t> data = r.Bytes(1024);
-        std::vector<int16_t> pcm;
-        if (!r.Ok() || from == Net().MyId() || !Cfg().voiceEnabled || m_audioOk < 0 ||
-            !adpcm::Decode(data.data(), data.size(), pcm) || pcm.size() != kFrame)
-            return;
+        if (!r.Ok() || data.empty() || from == Net().MyId() || !Cfg().voiceEnabled || m_audioOk < 0) return;
         Heard& h = m_heard[from];
         if (h.hasSeq && (int16_t)(seq - h.lastSeq) <= 0) return;  // late or duplicate
-        for (int16_t v : pcm) m_rxEnergy += (double)v * v;
+        // one or a few lost on the way are made up for; more of them is a hole, and so is a long silence
+        int lost = h.hasSeq && NowMs() - h.lastHeardMs < 200 ? (uint16_t)(seq - h.lastSeq - 1) : 0;
+        std::vector<Frame> frames;
+        if (!h.ear.Hear(data.data(), data.size(), lost <= 3 ? lost : 0, frames)) return;
+        for (int16_t v : frames.back()) m_rxEnergy += (double)v * v;
         ++m_rxFrames;
         h.lastSeq = seq;
         h.hasSeq = true;
@@ -520,35 +581,72 @@ private:
         // our own volume of that player (the F2 window): muted, it is heard (its talking mark shows) but not played
         std::string nick = Net().PeerName(from);
         if (VoiceMutedOf(nick)) return;
-        float vol = Cfg().voiceVolume * Proximity(from) * (float)VoiceVolumeOf(nick) / 100.0f;
-        Frame f;
-        for (int k = 0; k < kFrame; ++k)
-            f[k] = vol > 1.0f ? Limited(pcm[k] * vol) : (int16_t)std::clamp(pcm[k] * vol, -32768.0f, 32767.0f);
+        // in the open, or over a phone: ours, or one on its speaker by us or by the one who talks
+        float open = Proximity(from), wire = 0.0f;
+        for (const call::Link& c : call::Links()) wire = std::max(wire, voice::Over(c.a, c.b, c.speakerA, c.speakerB, from, Net().MyId(), &Between));
+        bool phone = wire > open || call::Partner() == from;
+        float carry = std::max(open, wire), vol = Cfg().voiceVolume * SfxVolume() * carry * (float)VoiceVolumeOf(nick) / 100.0f;
+        if (carry > 0.0f) h.lastAudibleMs = h.lastHeardMs;
+        if (phone != h.phone) h.phone = phone, h.band = {};
+        for (Frame& f : frames) {
+            float was = h.volume < 0.0f ? vol : h.volume;  // a step in the volume is heard as a crackle
+            for (int k = 0; k < kFrame; ++k) {
+                float v = (phone ? h.band.Run(f[k]) : (float)f[k]) * (was + (vol - was) * (float)(k + 1) / kFrame);
+                f[k] = was > 1.0f || vol > 1.0f ? voice::Limited(v) : (int16_t)std::clamp(v, -32768.0f, 32767.0f);
+            }
+            h.volume = vol;
+        }
         StartAudioThread();  // a player who only listens (no microphone of ours wanted)
         std::lock_guard<std::mutex> lock(m_mx);
         Incoming& in = m_incoming[from];
         in.gone = false;
-        in.queue.push_back(f);
+        for (const Frame& f : frames) in.queue.push_back(f);
         while (in.queue.size() > kMaxQueue) in.queue.pop_front();
     }
 
-    // proximity 1: full volume up to 15 m, then down to a radio-like floor at 80 m (co-op partners keep talking). 2, a
-    // player's wish (#155): down to nothing at 60 m, nothing from another interior or from a player not placed yet
+    // The volume of the game's own sounds, as the player set it in the game's menu: what the game multiplies each of them by
+    // (CAEAudioHardware::m_fEffectMasterScalingFactor, the slider over 64). The voices, all of one loudness as they come
+    // (voice::Leveler), keep to them. With the sounds off the players still hear each other.
+    static float SfxVolume() {
+        float v = game::Ref<float>(0xB5F8B8 + 0x414);
+        return v >= 0.0f && v <= 1.0f ? std::max(v, voice::kSfxFloor) : 1.0f;
+    }
+
+    static bool PlaceOf(uint8_t id, game::CVector& at, int& area) {
+        if (id == Net().MyId()) {
+            game::CPed* me = core::IsPlayerReady() ? game::FindPlayerPed(0) : nullptr;
+            if (me) at = me->GetPosition(), area = game::PlayerArea(me);
+            return me != nullptr;
+        }
+        const RemotePlayer* rp = Players::Instance().Get(id);
+        if (!rp || !rp->hasState) return false;
+        at = rp->state.pos, area = rp->state.area;
+        return true;
+    }
+    // how well one player hears another in the open, whatever this player's own setting is: a phone's speaker has no other
+    static float Between(uint8_t x, uint8_t y) {
+        game::CVector p, q;
+        int pa = 0, qa = 0;
+        bool placed = PlaceOf(x, p, pa) && PlaceOf(y, q, qa);
+        return voice::Gain(voice::PROX_NEAR, placed, pa == qa, placed ? (p - q).Length() : 0.0f);
+    }
     static float Proximity(uint8_t id) {
         int mode = Cfg().voiceProximity;
-        if (mode == 0 || !core::IsPlayerReady()) return 1.0f;
+        // a cutscene stands the players together whatever their places say
+        if (mode == voice::PROX_OFF || !core::IsPlayerReady() || game::Ref<uint8_t>(0xB5F851)) return 1.0f;  // CCutsceneMgr::ms_running
         const RemotePlayer* rp = Players::Instance().Get(id);
-        if (!rp || !rp->hasState) return mode == 2 ? 0.0f : 1.0f;
+        if (!rp || !rp->hasState) return voice::Gain(mode, false, false, 0.0f);
         game::CPed* me = game::FindPlayerPed(0);
-        float d = (rp->state.pos - me->GetPosition()).Length();
-        if (mode == 2) return rp->state.area != game::PlayerArea(me) ? 0.0f : std::clamp(1.0f - (d - 15.0f) / 45.0f, 0.0f, 1.0f);
-        return std::clamp(1.0f - (d - 15.0f) / 65.0f, 0.35f, 1.0f);
+        return voice::Gain(mode, true, rp->state.area == game::PlayerArea(me), (rp->state.pos - me->GetPosition()).Length());
     }
 
     // shared by the two threads
     std::mutex m_mx;
-    std::deque<Frame> m_captured;  // whole 20 ms frames, oldest first
-    bool m_captureGap = false;     // a buffer came back short: the encoder starts over
+    std::deque<Captured> m_captured;  // oldest first
+    std::atomic<voice::Talk> m_talk{voice::Talk::Silent};
+    std::atomic<bool> m_micOpen{false}, m_gateOpen{false};
+    std::atomic<float> m_level{voice::kQuietDb};
+    std::atomic<uint64_t> m_meterMs{0};  // the settings' page last asked for the level
     std::map<uint8_t, Incoming> m_incoming;
     std::atomic<bool> m_wantMic{false}, m_keyHeld{false}, m_micFailed{false};
     std::atomic<int> m_audioOk{0};  // the sound check: 0 not yet, 1 the devices may be used, -1 they crash
@@ -564,18 +662,22 @@ private:
     WAVEHDR m_inHdr[kInBuffers] = {};
     int16_t m_inBuf[kInBuffers][kFrame] = {};
     std::map<uint8_t, Output> m_outputs;
+    voice::Mic m_mic;
 
     // the game's thread's
     bool m_micWarned = false, m_silenceWarned = false;
-    adpcm::State m_enc;
+    voice::Mic m_toneMic;  // the test tone's
     uint16_t m_seq = 0;
     bool m_transmitting = false;
     bool m_keyWasDown = false, m_toggledOn = false;  // the key's press turns it on and off (toggle mode)
     std::map<uint8_t, Heard> m_heard;
+    call::Tone m_tone = call::Tone::None;  // what plays on kToneStream
+    uint32_t m_toneAt = 0;                 // its next sample
     bool m_testTone = false;
     unsigned m_tonePhase = 0;
     uint64_t m_toneMs = 0;
-    int m_rxFrames = 0, m_txFrames = 0;
+    int m_rxFrames = 0, m_txFrames = 0, m_txPackets = 0;
+    uint64_t m_txBytes = 0;
     double m_rxEnergy = 0, m_txEnergy = 0;
     uint64_t m_rxLogMs = 0, m_txLogMs = 0;
 };
@@ -587,6 +689,7 @@ struct Reg {
 
 bool VoiceIsSpeaking(uint8_t id) { return Voice::Instance().Speaking(id); }
 bool VoiceIsTransmitting() { return Voice::Instance().Transmitting(); }
+VoiceMeter MeterVoice() { return Voice::Instance().Meter(); }
 
 int VoiceVolumeOf(const std::string& nick) {
     LoadMixer();

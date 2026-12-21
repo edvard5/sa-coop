@@ -59,6 +59,8 @@ public:
     void SendChat(const std::string& text);
 
     void SetHandler(uint8_t msgId, Handler h) { m_handlers[msgId] = h; }
+    // a relayed message this game is to leave unread (the host's mission while our player sits it out)
+    bool (*skipMessage)(uint8_t from, uint8_t msgId) = nullptr;
 
     // Callbacks for the game flow
     std::function<void()> onOnline;                         // handshake completed

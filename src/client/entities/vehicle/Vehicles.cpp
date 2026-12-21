@@ -663,11 +663,46 @@ std::vector<uint16_t> Vehicles::ClearMirrors(const CVector& at, float radius) {
         bool empty = true;
         for (int i = 0; i < 8; ++i) empty = empty && !v->Passengers()[i];
         CVector p = v->GetPosition(), d = p - at;
-        if (empty && d.x * d.x + d.y * d.y < radius * radius && !Call<0x448900, bool>(&p))  // CGarages::IsPointWithinHideOutGarage
+        if (empty && d.x * d.x + d.y * d.y < radius * radius && !Call<0x448900, bool>(&p) &&  // CGarages::IsPointWithinHideOutGarage
+            !SparedByClear(id, v, at, radius))
             ids.push_back(id);
     }
     for (uint16_t id : ids) Forget(id, true);
     return ids;
+}
+
+void Vehicles::NotePlayerCars(CPlayerPed* me) {
+    uint64_t now = NowMs();
+    if (me->InVehicle() && me->Vehicle())
+        if (NetVehicle* nv = Find(me->Vehicle())) m_playerCars[nv->netId] = now;
+    for (auto& [id, rp] : Players::Instance().All())
+        if (rp.hasState && rp.mode != RemotePlayer::Mode::OnFoot && rp.vehNetId) m_playerCars[rp.vehNetId] = now;
+}
+
+bool Vehicles::SparedByClear(uint16_t id, CVehicle* v, const CVector& at, float radius) const {
+    auto it = m_playerCars.find(id);
+    if (it == m_playerCars.end() || NowMs() - it->second > 30 * 60 * 1000 || v->Status() == STATUS_WRECKED) return false;
+    CVector d = v->GetPosition() - at;
+    float spot = std::min(radius, kMissionSpot);
+    return d.x * d.x + d.y * d.y >= spot * spot;
+}
+
+std::vector<std::pair<int, uint8_t>> Vehicles::ShieldPlayerCars(const CVector& at, float radius) {
+    std::vector<std::pair<int, uint8_t>> out;
+    for (auto& [id, nv] : m_byId) {
+        CVehicle* v = nv.veh;
+        if (IsMirror(nv) || !IsVehicleValid(v) || ScriptHolds(v) || !SparedByClear(id, v, at, radius)) continue;
+        uint8_t by = v->CreatedBy();
+        if (by != VEHICLE_CREATED_RANDOM && by != VEHICLE_CREATED_PARKED) continue;  // a mission's goes as it would
+        SetVehicleCreatedBy(v, VEHICLE_CREATED_MISSION);  // CVehicle::CanBeDeleted says no
+        out.push_back({nv.handle, by});
+    }
+    return out;
+}
+
+void Vehicles::Unshield(const std::vector<std::pair<int, uint8_t>>& shielded) {
+    for (auto [h, by] : shielded)
+        if (CVehicle* v = GetVehicle(h); v && v->CreatedBy() == VEHICLE_CREATED_MISSION && !ScriptHolds(v)) SetVehicleCreatedBy(v, by);
 }
 
 // the owner's side of ClearMirrors: what the host's copy no longer has goes here too, as the area's ordinary cars went
@@ -1312,6 +1347,7 @@ void Vehicles::OnPostProcess() {
     CPlayerPed* me = FindPlayerPed(0);
     uint64_t now = NowMs();
     KeepCarWhileInside(me);
+    NotePlayerCars(me);
     HoldCarsWithoutGround();
     for (auto& [v, to] : m_giveAway)  // still ours and still free to go
         if (NetVehicle* nv = IsVehicleValid(v) ? Find(v) : nullptr; nv && !IsMirror(*nv) && CanGiveAway(v)) GiveAway(*nv, to);
@@ -1464,6 +1500,7 @@ void Vehicles::OnGameStarted() {
     m_lastDriven = m_kept = -1;  // a new world: the old handles mean other cars
     m_lastArea = 0;
     m_heldNoGround.clear();
+    m_playerCars.clear();
     m_byId.clear();
     m_byPtr.clear();
     m_pending.clear();

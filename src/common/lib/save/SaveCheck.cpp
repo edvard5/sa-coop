@@ -356,4 +356,25 @@ std::string Check(const std::vector<uint8_t>& save, const Room& room, std::vecto
     return Walk(save, room, blocks).Run();
 }
 
+int ClearUnusedPickups(std::vector<uint8_t>& save, const Room& room) {
+    std::vector<size_t> blocks;
+    Check(save, room, &blocks);  // gives the blocks it came to, the refused one too
+    if (blocks.size() <= 6 || save.size() < 4 || blocks[6] + (size_t)kPickups * 0x20 > save.size() - 4) return 0;
+    int cleared = 0;
+    for (int i = 0; i < kPickups; ++i) {
+        uint8_t* p = &save[blocks[6] + (size_t)i * 0x20];
+        uint32_t object;
+        memcpy(&object, p + 4, 4);
+        if (p[0x1C] != 0 || !object) continue;
+        memset(p + 4, 0, 4);
+        ++cleared;
+    }
+    if (cleared) {  // the save ends with the sum of its bytes (C_PcSave)
+        uint32_t sum = 0;
+        for (size_t i = 0; i < save.size() - 4; ++i) sum += save[i];
+        memcpy(&save[save.size() - 4], &sum, 4);
+    }
+    return cleared;
+}
+
 }  // namespace coop::save

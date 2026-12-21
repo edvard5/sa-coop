@@ -21,7 +21,7 @@ struct ClientConfig {
     bool partnerTeleport = true;  // host: the partners may use /tp and /tphere
     bool sharedLife = false;      // host: a partner's death fails the host's story mission
     bool partnerCheats = true;    // host: cheat codes work (0 bans everyone's, the host's too)
-    int maxPlayers = 2;           // host: how many play, 2 to 4
+    int maxPlayers = 2;           // host: how many play, 2 to proto::kMaxPlayers
     bool lobbyPublic = false;     // host: [lobby] public, the game is in the launcher's list of open games (features/lobby)
     // partner: the last game it got into (F9's «Вернуться»): the host's name and what the join took. Apart from host and
     // password, which every attempt writes, a code typed wrong among them
@@ -46,6 +46,8 @@ struct ClientConfig {
                                       // blue, yellow or RRGGBB (empty: the allies' blue)
     bool partnerArrow = true;         // ...drawn as an arrow turned with their heading, as the game draws its player
     bool nameTags = true;             // their names, health and armour over their heads (off for a blind shoot-out)
+    bool missionCars = false;         // in the host's missions: a car of one's own, or a seat in the host's, by itself
+    bool partnerGoals = true;         // host: a partner in the mission's car, or driving to its objective, counts for CJ
     bool gps = true;                  // the road route to the map target on the radar while driving
 
     // [voice]
@@ -53,9 +55,13 @@ struct ClientConfig {
     int voiceKey = 0x42;              // VK_B, push to talk
     bool voiceAlwaysOn = false;
     bool voiceToggle = false;         // a press of the key turns the microphone on, the next one off
+    bool voiceActivation = false;     // the microphone opens by itself when its player talks (goes before the two above)
+    int voiceLevel = -45;             // ...at this level and louder, dB (full scale 0)
+    bool noiseSuppression = true;
+    int voiceKbit = 96;               // what our voice is sent with
     float voiceVolume = 1.0f;
     float micGain = 1.0f;
-    int voiceProximity = 1;           // 0 one volume, 1 fades with distance to a floor, 2 silent past 60 m or in another interior
+    int voiceProximity = 1;           // 0 one volume, 1 (and 2) silent past 60 m or in another interior, 3 fades to a floor of 35 %
     int micDevice = -1;               // WAVE_MAPPER
     int speakerDevice = -1;
 
@@ -70,6 +76,13 @@ struct ClientConfig {
     int passengerKey = 0x47;          // G
     int playerListKey = 0x71;         // F2
     int skinsKey = 0x73;              // F4: not a letter, a cheat code being typed never opens the skins
+    int phoneKey = 0x72;              // F3: calls a player, hangs up
+    int answerKey = 0x09;             // Tab and Backspace: the game has them back unless our phone rings
+    int declineKey = 0x08;
+    int stashKey = 0x48;              // H: the weapons' stash, in a house of one's own
+    int carShopKey = 0x75;            // F6: the car shop, its cars delivered
+    int fishKey = 0x74;               // F5: fishing at the water's edge: casts, lands, reels in
+    uint16_t animKeys[9] = {};        // Ctrl+1..9: the animation bound to each in the U window (0: none)
 
     // [debug]
     bool debugOverlay = false;

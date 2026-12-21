@@ -24,6 +24,8 @@
 #include "common/lib/util/Util.h"
 #include "entities/mission/Mission.h"
 #include "entities/ped/Peds.h"
+#include "entities/fleet/Fleet.h"
+#include "entities/house/House.h"
 #include "entities/player/Players.h"
 #include "entities/profile/Profile.h"
 #include "entities/session/Flow.h"
@@ -43,9 +45,10 @@ using namespace game;
 using game::script::Cmd;
 
 constexpr uint32_t kProfileMagic = 0x46504353;  // "SCPF"
-constexpr uint16_t kProfileVersion = 6;  // 2: the rewards of side missions (CPlayerInfo +0x14C..+0x152); 3: whose look;
+constexpr uint16_t kProfileVersion = 7;  // 2: the rewards of side missions (CPlayerInfo +0x14C..+0x152); 3: whose look;
                                          // 4: the gym's moves (CPed::m_nAllowedAttackMoves); 5: side activities (SideProgress);
-                                         // 6: what was bought (CShopping::ms_bHasBought)
+                                         // 6: what was bought (CShopping::ms_bHasBought); 7: the stashes of its houses and its
+                                         // cars of the car shop
 constexpr uintptr_t kStatsBlock = 0xB79000;  // CStats::StatTypesInt + StatTypesFloat
 constexpr size_t kStatsSize = 0x4C8;
 // stats the world owns, not the player (CStats::StatTypesInt, id - 120): the profile keeps the values of the world it was
@@ -736,6 +739,8 @@ std::vector<uint8_t> CaptureProfile() {
     std::vector<uint32_t> bought = BoughtKeys();
     w.U16((uint16_t)bought.size());
     for (uint32_t key : bought) w.U32(key);
+    house::WriteStashes(w);
+    fleet::WriteCars(w);
     return w.Buffer();
 }
 
@@ -813,6 +818,8 @@ bool ApplyProfile(const std::vector<uint8_t>& blob, bool& lookOwn, bool& boughtO
     uint32_t boughtCount = version >= 6 ? r.U16() : 0;
     if (boughtCount > kShopMax) return false;
     for (uint32_t i = 0; i < boughtCount; ++i) bought.push_back(r.U32());
+    if (version >= 7 && r.Ok()) house::ReadStashes(r);  // the stashes of its houses (entities/house): kept as they are only if whole
+    if (version >= 7 && r.Ok()) fleet::ReadCars(r);     // its cars of the car shop (entities/fleet), the same way
     if (!r.Ok() || stats.size() != kStatsSize || clothes.size() != kClothesSize) return false;
     lookOwn = own != 0;
     boughtOwn = version >= 6;
@@ -1279,5 +1286,6 @@ struct Reg {
 
 void SaveProfileNow() { Progress::Instance().SaveNow(); }
 bool ProfileApplied() { return !Net().Online() || Net().IsHost() || flow::PhoneHost() || Progress::Instance().Applied(); }
+uint32_t PlayedGame() { return g_gameId; }
 
 }  // namespace coop

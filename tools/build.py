@@ -61,6 +61,13 @@ ENET = lib("enet", [f"third_party/enet/{f}.c" for f in
 MINHOOK = lib("minhook", ["third_party/minhook/src/buffer.c", "third_party/minhook/src/hook.c",
                           "third_party/minhook/src/trampoline.c", "third_party/minhook/src/hde/hde32.c"],
               includes=["third_party/minhook/include"], cflags=["-w"])
+# The voice chat's codec and its noise suppression (features/voice/Mic.h): Opus 1.5.2 without multistream and the neural
+# extras, RNNoise 0.2 with its own model. As they are, only the files used.
+OPUS = lib("opus", glob("third_party/opus", "src/*.c", "celt/*.c", "silk/*.c", "silk/float/*.c"),
+           includes=[f"third_party/opus/{d}" for d in ("include", "celt", "silk", "silk/float", "src")],
+           defines=["-DOPUS_BUILD", "-DVAR_ARRAYS", "-DHAVE_LRINT", "-DHAVE_LRINTF", '-DPACKAGE_VERSION="1.5.2"'], cflags=["-w"])
+RNNOISE = lib("rnnoise", glob("third_party/rnnoise/src", "*.c"), includes=["third_party/rnnoise/include", "third_party/rnnoise/src"],
+              cflags=["-w"])
 # The core of ZeroTier One 1.16.2 (node/, MPL 2.0): the joiner's way to a host whose packets its network keeps out
 # (common/api/nat-traversal/ZtLink.h). Changed here: osdep/Phy.hpp includes Metrics.hpp on Windows too, and
 # prometheus' text_serializer.h includes <cmath>. No ZT_SDK (08.12): with it a peer counts as silent after 30 s
@@ -83,9 +90,9 @@ def targets(extra=()):
         "name": "client", "kind": "dll", "out": "coop.dll",
         "sources": glob("src/client", "**/*.cpp") + list(extra),
         "rc": glob("src/client", "*.rc"),
-        "includes": COMMON_INC + ["src/client", "third_party/minhook/include"],
+        "includes": COMMON_INC + ["src/client", "third_party/minhook/include", "third_party/opus/include", "third_party/rnnoise/include"],
         "defines": ["-DCOOP_CLIENT"], "cflags": [],
-        "deps": [common, ENET, MINHOOK, ZEROTIER],
+        "deps": [common, ENET, MINHOOK, ZEROTIER, OPUS, RNNOISE],
         "libs": ["-lws2_32", "-lwinmm", "-lgdi32", "-luser32", "-lkernel32", "-lole32", "-loleaut32", "-lshell32", "-luuid",
                  "-ldbghelp", "-lwinhttp", "-liphlpapi"],
     }
@@ -306,6 +313,8 @@ def assemble_dist(debug):
     shutil.copy2(ROOT / "LICENSE", licenses / "SA-COOP.txt")
     shutil.copy2(ROOT / "third_party" / "enet" / "LICENSE", licenses / "ENet.txt")
     shutil.copy2(ROOT / "third_party" / "minhook" / "LICENSE.txt", licenses / "MinHook.txt")
+    shutil.copy2(ROOT / "third_party" / "opus" / "COPYING", licenses / "Opus.txt")
+    shutil.copy2(ROOT / "third_party" / "rnnoise" / "COPYING", licenses / "RNNoise.txt")
     shutil.copy2(ROOT / "third_party" / "fontawesome" / "LICENSE.txt", licenses / "FontAwesome.txt")  # the microphone icon
     (licenses / "Steamworks.txt").write_text(STEAMWORKS_NOTE, encoding="utf-8")
     # MPL 2.0 asks to tell where the source of the binaries' ZeroTier is

@@ -104,7 +104,7 @@ void Session::Update() {
             // that number had its states dropped as old ones)
             if (!m_peers.count(from)) continue;
             Reader r(pkt.data.data() + 2, pkt.data.size() - 2);
-            if (m_handlers[id]) m_handlers[id](from, r);
+            if (m_handlers[id] && !(skipMessage && skipMessage(from, id))) m_handlers[id](from, r);
         } else {
             Reader r(pkt.data.data() + 1, pkt.data.size() - 1);
             HandleService(id, r);

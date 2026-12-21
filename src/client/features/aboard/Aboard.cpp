@@ -157,7 +157,10 @@ CVector SpotOn(CVehicle* v) {
     CVector o = BesideDriver(v);
     // the host aboard a partner's vehicle takes that partner's place, the driver's seat being its own
     const RemotePlayer* driver = v->Driver() ? Players::Instance().FindByPed(v->Driver()) : nullptr;
-    if (int rank = PlaceRank(Net().MyId(), driver ? driver->id : 0xFF); rank > 0) o.y += rank == 1 ? -0.8f : 0.8f;
+    int rank = PlaceRank(Net().MyId(), driver ? driver->id : 0xFF);
+    if (rank > 0)
+        o.y += rank == 1 ? -0.8f : rank == 2 ? 0.8f : rank % 2 ? -1.6f : -2.4f;  // the fourth and the next ones farther behind
+    if (rank >= 5) o.x = -o.x;  // the sixth and the seventh: on the driver's side
     CMatrix* m = v->Matrix();
     void* col = m ? CallMethod<0x535300, void*>(v) : nullptr;  // CEntity::GetColModel: its box, min and max
     if (!col) return o;
@@ -234,18 +237,21 @@ Place AircraftPlace(CVehicle* v, int rank) {
     CVector beside = BesideDriver(v);  // the front seat's dummy: the passenger's
     if (std::fabs(beside.x) < 0.3f) return {{beside.x, beside.y - 0.9f * (float)rank, beside.z}, 0, 0, true, {}};
     if (rank == 0 && !v->Passengers()[0]) return {beside, 1, 0, false, beside};
-    float x = rank == 1 ? -beside.x : rank == 2 ? beside.x : 0.0f;
-    float back = rank == 0 ? 1.8f : 0.9f;
+    float x = rank == 0 ? 0.0f : rank % 2 ? -beside.x : beside.x;
+    float back = rank == 0 ? 1.8f : 0.9f * (float)((rank + 1) / 2);  // two to a row, each next one farther back
     return {{x, beside.y - back, beside.z}, 0, 0, true, {}};
 }
 
-// ours by PlaceRank (the host aboard a partner's vehicle takes that partner's rank): three or four players, up to three aboard
+// ours by PlaceRank (the host aboard a partner's vehicle takes that partner's rank): three to eight players, up to seven aboard
 Place PlaceOn(CVehicle* v) {
     const RemotePlayer* driver = v->Driver() ? Players::Instance().FindByPed(v->Driver()) : nullptr;
-    int rank = std::clamp(PlaceRank(Net().MyId(), driver ? driver->id : 0xFF), 0, 2);
+    int rank = std::clamp(PlaceRank(Net().MyId(), driver ? driver->id : 0xFF), 0, proto::kMaxPlayers - 2);
     if (Aircraft(v)) return AircraftPlace(v, rank);
     for (const BoatSeats& b : kBoats)
-        if (b.model == v->ModelIndex()) return {b.seat[rank].at, b.seat[rank].pose, b.seat[rank].side, false, b.seat[rank].rise};
+        if (b.model == v->ModelIndex() && rank >= 3) {  // no seat read for them: they stand before the three, then between two
+            if (rank == 6) return {(b.seat[1].rise + b.seat[2].rise) * 0.5f};
+            return {b.seat[rank % 3].rise};
+        } else if (b.model == v->ModelIndex()) return {b.seat[rank].at, b.seat[rank].pose, b.seat[rank].side, false, b.seat[rank].rise};
     return {SpotOn(v)};
 }
 

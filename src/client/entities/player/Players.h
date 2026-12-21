@@ -233,7 +233,7 @@ int SeatOrAny(game::CVehicle* v, int seat);
 bool WeInherit(uint8_t leaving);
 // the partners in an order all games share: 0 the first, 1, 2; the host -1
 int PartnerRank(uint8_t id);
-// that player's place around a leader in the middle (0 the first partner's, 1, 2): its rank, and the host beside a partner
+// that player's place around a leader in the middle (0 the first partner's, 1 to 6): its rank, and the host beside a partner
 // (in its activity, aboard its vehicle) the leader's own place
 int PlaceRank(uint8_t id, uint8_t leader = 0xFF);
 // from someone facing heading, `apart` away: the first partner at its right hand, the second at its left, the third behind

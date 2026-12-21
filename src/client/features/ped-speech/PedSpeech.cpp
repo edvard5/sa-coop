@@ -195,6 +195,23 @@ void Handle(uint8_t from, Reader& r) {
          id, ctx, bank, sound, said ? "" : " (not heard here)");
 }
 
+// A ped that talks moves its face: the game asks its facial task (CTaskManager::GetTaskSecondary(FACIAL_COMPLEX)) for
+// it and calls CTaskComplexFacial::SetRequest on what it gets, never checking for none. A dead or dying ped has none,
+// and a copy's line comes from its owner's game, where that ped was still alive: our car knocked over a crowd of the
+// other player's peds, one of them said its line here on a copy already dead, and the game crashed writing to 0x10
+// (PlayLoadedSound, 0x4E5E7C, 20.12.2026). Its other two callers (the ped's own audio, a script's TALK) do the same.
+using FacialFn = void(__fastcall*)(void*, void*, int, int, int, int);
+FacialFn g_origFacial[3] = {};
+template <int I>
+void __fastcall SafeFacialRequest(void* task, void* edx, int type, int ms, int a, int b) {
+    if (!task) {
+        static uint64_t toldMs = 0;
+        if (NowMs() - toldMs > 10000) toldMs = NowMs(), LOGI("A ped with no facial task talked: no face for it (call %d)", I);
+        return;
+    }
+    g_origFacial[I](task, edx, type, ms, a, b);
+}
+
 class PedSpeech : public Module {
 public:
     const char* Name() const override { return "PedSpeech"; }
@@ -202,6 +219,11 @@ public:
     void OnInstallHooks() override {
         mem::HookFn(0x4E6550, &HookAddSayEvent, &g_origSay, "CAEPedSpeechAudioEntity::AddSayEvent");
         mem::HookFn(0x4E4840, &HookLoadAndPlaySpeech, &g_origPlay, "CAEPedSpeechAudioEntity::LoadAndPlaySpeech");
+        // CAEPedSpeechAudioEntity::PlayLoadedSound, CAEPedAudioEntity's, the script's: each calls CTaskComplexFacial::SetRequest
+        if (!mem::RedirectCallFn(0x4E5E7C, &SafeFacialRequest<0>, &g_origFacial[0]) ||
+            !mem::RedirectCallFn(0x4BC705, &SafeFacialRequest<1>, &g_origFacial[1]) ||
+            !mem::RedirectCallFn(0x47825A, &SafeFacialRequest<2>, &g_origFacial[2]))
+            LOGW("PedSpeech: a call of CTaskComplexFacial::SetRequest is not where it should be");
         Net().SetHandler(proto::G_PED_SPEECH, [](uint8_t from, Reader& r) { Handle(from, r); });
     }
 

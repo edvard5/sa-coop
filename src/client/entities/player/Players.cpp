@@ -373,8 +373,8 @@ bool UsesModelWalk(CPed* ped) {
     void* mi = ModelInfoOf(ped->ModelIndex());
     int set = mi ? Field<int32_t>(mi, 0x24) : -1;  // CPedModelInfo::m_nAnimType
     bool own = PedWalkGroup(set);
-    static int told[8] = {-2, -2, -2, -2, -2, -2, -2, -2};  // ours [0] and each copy's, logged as it changes
-    int& last = told[copy ? 1 + copy->id % 7 : 0];
+    static int told[9] = {-2, -2, -2, -2, -2, -2, -2, -2, -2};  // ours [0] and each copy's, logged as it changes
+    int& last = told[copy ? 1 + copy->id % 8 : 0];
     if ((ours || copy) && last != (own ? set : -1)) {
         last = own ? set : -1;
         LOGI("%s walk in model %d: %s %d", copy ? Format("Player %d's", copy->id).c_str() : "Our", ped->ModelIndex(),
@@ -1231,8 +1231,13 @@ bool Players::SentLately() const { return NowMs() - m_lastSend < 3000; }
 
 int PartnerRank(uint8_t id) {
     if (id == Net().HostId()) return -1;
-    int rank = Net().MyId() != Net().HostId() && Net().MyId() < id;
-    for (auto& [other, peer] : Net().Peers()) rank += other != Net().HostId() && other < id;
+    // those in the host's mission first: its places and seats are theirs
+    auto before = [out = SitsOut(id), id](uint8_t other) {
+        bool o = SitsOut(other);
+        return other != Net().HostId() && (o != out ? out : other < id);
+    };
+    int rank = before(Net().MyId());
+    for (auto& [other, peer] : Net().Peers()) rank += before(other);
     return rank;
 }
 
@@ -1246,8 +1251,12 @@ int PlaceRank(uint8_t id, uint8_t leader) {
 
 CVector PartnerSide(float heading, uint8_t id, float apart, uint8_t leader) {
     int rank = PlaceRank(id, leader);
-    float a = heading + (rank == 1 ? 3.14159265f : rank >= 2 ? -1.5707963f : 0.0f);
-    return CVector{std::cos(a), std::sin(a), 0.0f} * apart;
+    // right, left, behind, then the two corners behind, then a second row behind: a step from each other
+    static const float kPlace[proto::kMaxPlayers - 1][2] = {{1, 0}, {-1, 0}, {0, -1}, {1, -1}, {-1, -1}, {0, -2}, {1, -2}};
+    static_assert(proto::kMaxPlayers == 8, "kPlace has a place for each partner");
+    const float* at = kPlace[std::min(rank, proto::kMaxPlayers - 2)];
+    CVector right{std::cos(heading), std::sin(heading), 0.0f}, ahead{-std::sin(heading), std::cos(heading), 0.0f};
+    return (right * at[0] + ahead * at[1]) * apart;
 }
 
 float RemoteDistance(const CVector& p, int8_t area, uint8_t* who) {
@@ -2976,13 +2985,18 @@ void Players::FollowHost() {
     // copy of the host's people walks to is taken too: ours took Ryder's.
     CVehicle* hv = hp->InVehicle() ? hp->Vehicle() : nullptr;
     int model = hv ? hv->ModelIndex() : 0, type = hv ? hv->VehicleSubClass() : -1;
-    bool land = type == VEHICLE_TYPE_AUTOMOBILE || type == VEHICLE_TYPE_MTRUCK || type == VEHICLE_TYPE_QUAD || (hv && hv->IsBike());
+    // no car or bike by itself unless the player wants them (mission_cars, 20.12.2026: the players' wish): they drive their own.
+    // An aircraft still comes, there is no other way to keep up with the host's. And in the host's race (CPRACE, the story's
+    // races among them) each partner races a vehicle like the host's, its colours too, whatever the setting and whether
+    // the host's has a seat free (21.12.2026, the players' wish): a partner on foot at the start had nothing to race in.
+    bool race = mission == "cprace";
+    bool land = (Cfg().missionCars || race) && (type == VEHICLE_TYPE_AUTOMOBILE || type == VEHICLE_TYPE_MTRUCK || type == VEHICLE_TYPE_QUAD || (hv && hv->IsBike()));
     // the remote-controlled toys of Zero's missions are not for flying in
     bool rc = model == 441 || model == 464 || model == 465 || model == 501 || model == 564 || model == 594;
     bool air = flying && !rc && (type == VEHICLE_TYPE_PLANE || type == VEHICLE_TYPE_HELI) && hv->Driver() == hp;
     bool full = hv && hv->Driver();
     for (int i = 0; hv && i < hv->MaxPassengers() && i < 8; ++i) full = full && (hv->Passengers()[i] || Peds::Instance().SeatClaimed(hv, i));
-    if (!hv || GetVehicleRef(hv) == m_bikeFor || !(land || air) || !full) return;
+    if (!hv || GetVehicleRef(hv) == m_bikeFor || !(land || air) || (!full && !race)) return;
     // within reach of the host: a partner the mission left farther comes by its moves (CS_FOLLOW) or /tp first
     if ((!flow::IsFollower() && !HostMissionRecent(20000)) || (hpos - mpos).Length() > 150.0f || me->AreaCode() != 0) return;
     // It goes straight in, so not out of what
@@ -2997,7 +3011,7 @@ void Players::FollowHost() {
     // Three or four players: the second and the third partner ride in the first one's vehicle while it has a seat (the
     // user's word, 16.11: two Greenwoods for Sweet's full one, not four). The first one gets its own in a moment: we wait
     // for it 8 s, then take one of our own.
-    if (int rank = PartnerRank(Net().MyId()); rank >= 1) {
+    if (int rank = PartnerRank(Net().MyId()); rank >= 1 && !race) {  // a racer races its own
         if (m_firstWaitFor != GetVehicleRef(hv)) m_firstWaitFor = GetVehicleRef(hv), m_firstWaitMs = NowMs();
         if (SeatWithFirst(model, rank)) {
             m_bikeFor = GetVehicleRef(hv);
@@ -3012,7 +3026,13 @@ void Players::FollowHost() {
     if (car < 0) return;
     m_bikeFor = GetVehicleRef(hv);  // once it stands: a failed try (no room, the model loading) tries again
     Cmd(0x036A).I(GetPedRef(me)).I(car).Run();  // WARP_CHAR_INTO_CAR
+    if (race) Cmd(0x0229).I(car).I(hv->Colors()[0]).I(hv->Colors()[1]).Run();  // CHANGE_CAR_COLOUR: the host's
     Cmd(0x01C3).I(car).Run();                   // MARK_CAR_AS_NO_LONGER_NEEDED: an ordinary vehicle from now on
+    if (race) {
+        ui::TheChat().AddSystem(TR("Гонка: у вас такая же машина, как у хоста.", "Race: you have the same vehicle as the host."));
+        LOGI("The host races (model %d): the same vehicle for the partner, we sit in it", model);
+        return;
+    }
     ui::TheChat().AddSystem(type == VEHICLE_TYPE_PLANE ? TR("У хоста нет места. Вот ваш самолёт.", "No seat with the host. Here is your plane.")
                             : type == VEHICLE_TYPE_HELI ? TR("У хоста нет места. Вот ваш вертолёт.", "No seat with the host. Here is your helicopter.")
                             : type == VEHICLE_TYPE_BMX ? TR("У хоста нет места. Вот ваш велосипед.", "No seat with the host. Here is your bicycle.")

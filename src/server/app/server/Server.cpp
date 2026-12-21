@@ -565,6 +565,7 @@ void Server::HandleCommand(Player* p, const std::string& text) {
             reply(kColorServer, "В игре: /tp (переместиться к напарнику), /tphere (позвать напарника к себе). Напарник отвечает Y или N",
                   "In the game: /tp (go to your partner), /tphere (bring your partner to you). Your partner answers Y or N");
         reply(kColorServer, "F2: игроки, у кого сколько денег, перевод денег", "F2: the players, their money, giving money");
+        reply(kColorServer, "F3: телефон, позвонить игроку", "F3: the phone, call a player");
         reply(kColorServer, "U: анимации. F4: скины", "U: animations. F4: skins");
     } else if (cmd == "players" || cmd == "status") {
         for (auto& o : m_players) {

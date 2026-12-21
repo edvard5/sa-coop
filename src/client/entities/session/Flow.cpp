@@ -412,10 +412,24 @@ void SaveConnectSettings() {
     ini.SetInt("keys", "chat", cfg.chatKey);  // the keys page
     ini.SetInt("keys", "enter_as_passenger", cfg.passengerKey);
     ini.SetInt("keys", "player_list", cfg.playerListKey);
+    ini.SetInt("keys", "phone", cfg.phoneKey);
+    ini.SetInt("keys", "phone_answer", cfg.answerKey);
+    ini.SetInt("keys", "phone_decline", cfg.declineKey);
+    ini.SetInt("keys", "stash", cfg.stashKey);
+    ini.SetInt("keys", "car_shop", cfg.carShopKey);
+    ini.SetInt("keys", "fishing", cfg.fishKey);
+    for (int i = 0; i < 9; ++i) ini.SetInt("anims", Format("key_%d", i + 1), cfg.animKeys[i]);
+    ini.SetInt("voice", "proximity", cfg.voiceProximity);
     ini.SetInt("voice", "push_to_talk_key", cfg.voiceKey);
     ini.SetInt("voice", "enabled", cfg.voiceEnabled);
     ini.SetInt("voice", "always_on", cfg.voiceAlwaysOn);
     ini.SetInt("voice", "toggle", cfg.voiceToggle);
+    ini.SetInt("voice", "activation", cfg.voiceActivation);
+    ini.SetInt("voice", "activation_level", cfg.voiceLevel);
+    ini.SetInt("voice", "noise_suppression", cfg.noiseSuppression);
+    ini.SetInt("voice", "bitrate", cfg.voiceKbit);
+    ini.Set("voice", "volume", Format("%.2f", cfg.voiceVolume));
+    ini.Set("voice", "mic_gain", Format("%.2f", cfg.micGain));
     // the radar's route switch for those whose coop.ini was made before it had one (a player looked for it, 07.11); only
     // when missing: the file's value is read at the start, an edit made since would be undone
     if (ini.Get("game", "gps").empty()) ini.SetInt("game", "gps", cfg.gps);

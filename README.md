@@ -15,7 +15,7 @@
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
 
-SA:COOP is a mod for GTA San Andreas that lets two, three or four players go through the story together over the
+SA:COOP is a mod for GTA San Andreas that lets two to eight players go through the story together over the
 network. One player is the host: the game runs on their save, and they start the missions. The others connect to them
 and play in the same world as characters of their own, with their own money, skills and look.
 
@@ -30,13 +30,16 @@ The mod's website: [karimov-akbar.github.io/sa-coop-landing](https://karimov-akb
 
 ### The story together
 
-The host starts a mission, but it only begins once all players stand in the marker. The host sees whom it waits
-for and can start at once with Y: the players who are away are brought over. If the partner reaches the marker
-first, the host gets an invitation and presses Y to be there at once. The partners see the same texts,
+The host starts a mission by standing in its marker. Every partner who is not there is asked to join: Y brings them over,
+N (or no answer in 30 seconds) leaves them out. The mission begins once those who said yes are there, and the host can
+start at once with Y, without the ones who have not answered. Whoever is left out plays on freely, with no texts,
+cutscenes, markers or reward of that mission, and can still get in with `/join`. After the mission, or when it failed,
+everyone is asked again. If the partner reaches the marker first, the host gets an invitation and presses Y to be there
+at once. The partners see the same texts,
 subtitles, radar blips, markers, race checkpoints and timers, and the texts come in the language of each partner's
 own game. The partners also hear the lines characters say during missions outside cutscenes. Weapons the mission
 gives CJ go to the partners as well. When the story takes all of CJ's weapons, partners near the host lose theirs
-too. Every player gets the mission reward. Enemies attack everyone, and any player can hurt them.
+too. Every player in the mission gets its reward. Enemies attack everyone, and any player can hurt them.
 
 If the mission moves CJ somewhere else after a cutscene, the partner ends up next to the host. The mission's limits
 on the wanted level apply to a partner near the host, and away from the host the wanted level works as usual. The
@@ -51,15 +54,13 @@ see the missions' smoke, searchlight beams and sparks, and their shots raise the
 crates in the house robbery with Ryder and load them into the van. In the lowrider contest and the beach dance the
 partner plays next to the host, and their points go into the shared score.
 
-If the host gets on a bike or into a vehicle with no seat left, the partner is put straight into the same kind of
-vehicle. With three or four players the first partner gets it, and the others ride with them while there are seats.
-In story missions the partner gets a plane or a helicopter of their own, such as the Hydra in "Vertical
+In missions the partners bring their own cars: no car appears by itself, and nobody is put into the host's. The G key gets
+you into the host's car. With `mission_cars = 1` in the `[game]` section of `coop.ini` it is as it was: a car like the
+host's when there is no seat, and a seat in the host's when the mission moves it into one. In story missions the partner gets a plane or a helicopter of their own, such as the Hydra in "Vertical
 Bird", and in Toreno's missions a jetpack of their own as well. In Zero's missions the partner gets a minigun of their
 own next to the host's turret or an RC toy of their own: one with a gun or, in "New Model Army", with a magnet. A
-partner far from Zero's shop gets the toy at its door. When the host is a gunner on a helicopter or a car, as in "The
-Da Nang Thang" and "Reuniting the Families", the partner shoots beside them from the other side. In "Reuniting the
-Families" with three or four players the partners get a car like Sweet's of their own: the first one drives it behind
-Sweet, the others shoot from it. If the host reaches a mission's objective while the partner is still on the way, the
+partner far from Zero's shop gets the toy at its door. When the host is a gunner on a helicopter, as in "The Da Nang
+Thang", the partner shoots beside them from the other side. If the host reaches a mission's objective while the partner is still on the way, the
 mission waits for the partner up to 45 seconds. The host sees whom it waits for and stops waiting with Y.
 
 <p align="center">
@@ -219,8 +220,11 @@ triathlons.
 
 ### Everything else
 
-There is text chat and voice chat, and the farther away the partner is, the quieter they sound (with `proximity = 2`
-in the `[voice]` section of `coop.ini` a partner farther than 60 m or in another interior is not heard at all). A waypoint one player
+There is text chat and voice chat, and the farther away the partner is, the quieter they sound, and
+past 60 m or in another interior they are not heard at all (the F9 window's "Voice" page has other settings). To talk
+from farther away, call: F3 lists the players, the one you call hears a ring and answers with Tab or declines with
+Backspace, and you hear each other anywhere on the map, CJ with the phone at his ear. Tab
+during a call turns on the speaker: everyone near you hears the other player, and the other player hears them. A waypoint one player
 sets on the map shows up on the other players' radar (with more than one partner, a partner's one in the colour of its
 arrow), and a house one player buys appears for everyone.
 Everyone picks the colour of their arrow in the F9 window or with `/blip`, the host too. The others see that player's
@@ -279,7 +283,7 @@ versions of the mod do not connect to each other.
 
 The host presses F9, opens the "Host a game" tab, picks a save and clicks "Start the server". If the host is
 already in the game, the server is created from the current game. Beside the password the host chooses how many will
-play: 2, 3 or 4. The "Friendly fire" checkbox above the button lets the players hurt each other. A couple of seconds
+play: 2 to 8. The "Friendly fire" checkbox above the button lets the players hurt each other. A couple of seconds
 later the window shows a code like `XXXXX-XXXXX-XXXXX-XXXXX`, which the host sends to the friends. The code contains the host's
 external IP address, so only send it to the people you play with.
 
@@ -298,7 +302,7 @@ The picture shows the window in Russian. EN at the top switches it to English.
 
 You can also start the story from the very beginning: the last item in the save list is "New game". The host
 plays the prologue alone, while the friend connects right away and waits. When CJ gets on the bike, the friend
-appears next to him, and there is a bike for the friend too. The friend's money, weapons, skills and look start
+appears next to him. The friend's money, weapons, skills and look start
 over in a new game too. When the host goes back to an older save, the friend has everything they had in that game.
 When the host loads a save, the friend's weapons become what they were at that save.
 
@@ -338,6 +342,8 @@ sees "The server does not answer", even on a home network. If an antivirus remov
 | D-pad right / left | on a gamepad: the same as Y and N |
 | Right mouse button | in a vehicle with a gun: lean out and aim, fire with the left button |
 | F2 | the players: money, giving money and weapons, the volume of each player's voice (0-200 %, mute), and with more than two players their numbers and /tp and /tphere by a click |
+| F3 | the phone: call a player, and hang up during a call. `/call <number>` and `/hangup` do the same |
+| Tab / Backspace | while your phone rings: answer / decline. Tab in a call: the speaker on and off, as `/speaker` |
 | U | animations: emotions, poses, actions, dances, animations for two and your own |
 | F4 | skins: the game's ordinary people and your own |
 | F7 | hide the interface and bring it back |
@@ -351,8 +357,11 @@ The `/anims` command opens the animations window, and `/anims` with a number pla
 
 <p align="center"><img src="docs/images/players.jpg" alt="The F2 window in Russian: the host and three partners with their numbers, money and buttons" width="600"></p>
 
-The chat, passenger, player list and voice keys can be changed in the F9 window, the "Keys" button. The microphone's
-mode is picked there too: while the key is held, a press turns it on and off, always on or off. The `[game]` section
+The chat, passenger, player list, voice and phone keys can be changed in the F9 window, the "Settings" button. Its
+"Voice" tab has the rest of the voice chat: the microphone works while the key is held, by a press, by itself when you talk
+(a slider sets how loud, with your microphone's level under it), always or never. Noise suppression removes fans, hiss and the
+keyboard, the quality goes up to 128 kbit/s, and there are volumes for your microphone and for the others. All voices come at
+the same loudness and follow the game's own SFX volume. The `[game]` section
 of `coop\coop.ini` can hide the partner's radar mark (`partner_blip = 0`) and the name tag over their head
 (`name_tags = 0`), for a shoot-out where you have to find each other. `gps = 0` there turns off the road route to
 the map waypoint or the mission's destination that the radar shows in a vehicle. Change the keys if, say, T gets in the way of typing cheat
@@ -437,7 +446,7 @@ src/
 │   ├── features/  story and cutscenes, progress, garages, voice, weather and more
 │   ├── entities/  session, player, vehicle, ped, mission, profile
 │   └── shared/    engine wrappers, network, drawing and input, config
-├── server/        coop-server.exe, the server for 2 to 4 players
+├── server/        coop-server.exe, the server for 2 to 8 players
 ├── loader/        vorbisFile.dll, the ASI loader for a clean game
 ├── launcher/      SA-COOP.exe, the launcher: installs and updates the mod, starts the game, lists open games
 └── common/        protocol, network, log and utilities for all four
@@ -450,6 +459,8 @@ inside and why it is built this way is described in [docs/ARCHITECTURE.md](docs/
 
 - [ENet](http://enet.bespin.org) (MIT license): network transport, `third_party/enet`.
 - [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause license): function hooking, `third_party/minhook`.
+- [Opus](https://opus-codec.org) and [RNNoise](https://github.com/xiph/rnnoise) (BSD 3-Clause license): the voice chat's codec
+  and noise suppression, `third_party/opus`, `third_party/rnnoise`.
 - [Font Awesome Free](https://fontawesome.com) (CC BY 4.0 license): the voice chat's microphone icon,
   `src/client/features/voice/ui/microphone.svg`.
 - [llvm-mingw](https://github.com/mstorsjo/llvm-mingw): the compiler, downloaded during the build.

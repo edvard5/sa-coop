@@ -2883,11 +2883,17 @@ void HoldMoving(CPed* ped, Held& h, const Spot& s, bool start, CEntity* cj, cons
     }
 }
 
+// metres along the first partner's place for the next ones: 0.9, -0.9, 1.8, -1.8, 2.7, -2.7
+float StepAside(int rank) { return (rank % 2 ? 0.9f : -0.9f) * (float)((rank + 1) / 2); }
+
 void HoldWalk(CPed* ped, Held& h, const Spot& s, bool start) {
     CEntity* cj = CutsceneCj();
     Track tr;
     if (!cj || !cj->Matrix() || !TrackOf(cj, tr) || PathOf(tr).size() < 2) return;  // stays where it was
-    HoldMoving(ped, h, s, start, cj, WalkerAt(PathOf(tr), tr.time, CjFeet(cj), CjFacing(), tr.time, (int)s.act - 1), 0.6f, 0.25f);
+    Walker w = WalkerAt(PathOf(tr), tr.time, CjFeet(cj), CjFacing(), tr.time, (int)s.act - 1);
+    // three sides of CJ for three partners (ForRank): the next three walk a step behind them, the seventh two
+    if (s.rank >= 3) w.feet = w.feet - CVector{-std::sin(w.heading), std::cos(w.heading), 0.0f} * (0.9f * (float)(s.rank / 3));
+    HoldMoving(ped, h, s, start, cj, w, 0.6f, 0.25f);
 }
 // Along the scene's way: the steps from the first slow ones on, or he would slide off standing as the way starts gently
 void HoldWay(CPed* ped, Held& h, const Spot& s, bool start) {
@@ -2897,7 +2903,7 @@ void HoldWay(CPed* ped, Held& h, const Spot& s, bool start) {
     CVector aside{};
     if (!way && s.rank) {  // none of its own: the first one's, a step off
         way = WayOf((const char*)kCutsceneName);
-        if (way) aside = CVector{std::cos(way->front().heading), std::sin(way->front().heading), 0.0f} * (s.rank == 1 ? 0.9f : -0.9f);
+        if (way) aside = CVector{std::cos(way->front().heading), std::sin(way->front().heading), 0.0f} * StepAside(s.rank);
     }
     Walker w;
     if (!cj || !TrackOf(cj, tr)) return;  // stays where it was
@@ -3025,7 +3031,7 @@ Spot ForRank(Spot s, int rank) {
         return s;
     }
     // a step along what the first one stands at, the next to its other side
-    CVector along = CVector{std::cos(s.heading), std::sin(s.heading), 0.0f} * (s.rank == 1 ? 0.9f : -0.9f);
+    CVector along = CVector{std::cos(s.heading), std::sin(s.heading), 0.0f} * StepAside(s.rank);
     s.ground = s.ground + along, s.via = s.via + along;
     if (s.pose == POSE_SIT) s.pose = POSE_STAND, s.act = 0;  // the seat is the first one's
     return s;

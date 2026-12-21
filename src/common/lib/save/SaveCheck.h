@@ -42,4 +42,9 @@ struct Room {
 // blocks, when given, gets where each block's data starts (for the tests).
 std::string Check(const std::vector<uint8_t>& save, const Room& room, std::vector<size_t>* blocks = nullptr);
 
+// The game can leave an object's index in a pickup that is used no more and saves it as it is. Check refuses such a save,
+// so no partner could join the host's world (20.12.2026). Clears those, sets the save's checksum again and gives how many
+// there were. For a save of this computer's own game, before it goes to the others.
+int ClearUnusedPickups(std::vector<uint8_t>& save, const Room& room);
+
 }  // namespace coop::save

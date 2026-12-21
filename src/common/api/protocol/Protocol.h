@@ -13,7 +13,7 @@
 
 namespace coop::proto {
 
-constexpr int kMaxPlayers = 4;  // the host chooses 2 to 4 creating the game (the copies take turns in CWorld::Players[1])
+constexpr int kMaxPlayers = 8;  // the host chooses 2 to 8 creating the game (the copies take turns in CWorld::Players[1])
 constexpr uint8_t kServerId = 255;
 constexpr size_t kMaxChatLen = 160;
 constexpr size_t kWorldChunk = 16 * 1024;
@@ -132,7 +132,7 @@ enum MsgId : uint8_t {
     G_MISSION_WAIT = 132,     // the host stands in a mission marker and waits for the partner: u8 on, 5 x f32 its area when
                               // on, u8 1 at a marker of its mission (not at a mission's start)
     G_WAYPOINT = 133,         // reliable: the player's map waypoint (set or cleared)
-    G_PROPERTY = 134,         // reliable: the player bought a property (its index in main.scm)
+    G_PROPERTY = 134,         // reliable: the player bought a property (its index in main.scm): the host makes it the buyer's
     G_HOST_SAVED = 135,       // reliable: the host saved its game, the partners save their profiles
     G_TAKE_WHEEL = 188,       // reliable: u16 vehicle, u8 to (its driver): the sender's mission drives the sender's player in
                               // that car (TASK_CAR_DRIVE_TO_COORD), the driver moves over to a free seat (Players.cpp)
@@ -288,7 +288,21 @@ enum MsgId : uint8_t {
                               // own game knocks its player off with the same one. A game with no handler for it (before
                               // 28.11) gets off the bike as before: no new protocol version
 
-    G_VOICE = 200,            // unreliable: voice frame
+    G_PHONE = 191,            // reliable: a phone call between two players (features/phone): u8 op (1 ring, 2 pick up, 3 decline,
+                              // 4 busy, 5 hang up or take the call back), u8 to. The voices go as ever (G_VOICE).
+                              // 6 to everybody: u8 to (whom it talks to), u8 the sender's speaker is on; again every 2 s
+
+    G_MISSION_JOIN = 192,     // reliable: who plays the host's next story mission (JoinVote.h): u8 op; 1 host -> all: u8 seconds left,
+                              // u8 n, n x u8 the players asked (none: the question is off); 2 partner -> host: u8 yes; 3 host ->
+                              // all: u8 n, n x u8 the players left out of its mission until it is over
+
+    G_HOUSES = 193,           // reliable, host -> all: who owns the houses (features/property): u8 n, n x (u8 house, u8 m,
+                              // m x str nickname in lower case). Each game shows them as its player owns them.
+
+    G_ACTIVITY = 194,         // reliable: the players' activities (features/activities): u8 kind (2 fishing, 3 convoy; 1 was the
+                              // treasure hunt), u8 op, then the op's own (Fishing.cpp, Convoy.cpp)
+
+    G_VOICE = 200,            // unreliable: voice frame: u16 number, Opus, 20 ms at 48 kHz mono
     G_LAST = 255,
 };
 

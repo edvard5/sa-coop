@@ -27,6 +27,19 @@ std::string AnswerHint(const char* yes, const char* no) {
     return no ? Format(TR("Y - %s, N - %s", "Y: %s, N: %s"), yes, no) : Format(TR("Y - %s", "Y: %s"), yes);
 }
 
+// a letter or a digit as on the key cap whatever the layout ("Е" for T in a Russian one), the rest by Windows' names
+std::string KeyName(int vk) {
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return std::string(1, (char)vk);
+    UINT sc = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC);
+    switch (vk) {  // the extended ones, else Windows names the numpad's
+        case VK_LEFT: case VK_UP: case VK_RIGHT: case VK_DOWN: case VK_PRIOR: case VK_NEXT: case VK_END: case VK_HOME:
+        case VK_INSERT: case VK_DELETE: case VK_DIVIDE: case VK_RCONTROL: case VK_RMENU: sc |= 0x100;
+    }
+    wchar_t name[64];
+    if (sc && GetKeyNameTextW((LONG)(sc << 16), name, 64) > 0) return WideToUtf8(name);
+    return Format("#%d", vk);
+}
+
 static WNDPROC g_origProc = nullptr;
 
 // The window has its focus back (the game's MainWndProc on WM_SETFOCUS, 0x748063): the game asks for its pause menu in the

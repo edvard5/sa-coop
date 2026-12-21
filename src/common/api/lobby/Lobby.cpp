@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "common/api/nat-traversal/NatTraversal.h"
+#include "common/api/protocol/Protocol.h"
 #include "common/config/version/Version.h"
 #include "common/lib/util/Util.h"
 
@@ -173,7 +174,7 @@ bool Parse(const std::string& text, Game& game, End& end) {
     if (IdOf(g.pub, g.commit) != g.id) return false;  // another key with somebody's id
     g.players = atoi(f[4].c_str()), g.max = atoi(f[5].c_str());
     g.language = f[6] == "en" ? "en" : "ru";
-    if (g.max < 2 || g.max > 4 || g.players < 1 || g.players > g.max) return false;
+    if (g.max < 2 || g.max > proto::kMaxPlayers || g.players < 1 || g.players > g.max) return false;
     if (!UnhexText(f[7], g.version, 16) || !UnhexText(f[8], g.host, 64) || !UnhexText(f[9], g.mission, 96) || g.host.empty()) return false;
     game = g;
     return true;

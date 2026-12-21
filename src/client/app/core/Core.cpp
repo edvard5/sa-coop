@@ -22,9 +22,14 @@
 #include "features/story/contest/Contest.h"
 #include "features/story/missions/Missions.h"
 #include "features/lobby/Lobby.h"
+#include "features/phone/Phone.h"
 #include "features/teleport/Teleport.h"
 #include "pages/anims-menu/AnimsMenu.h"
 #include "pages/connect-menu/ConnectMenu.h"
+#include "pages/phone-menu/PhoneMenu.h"
+#include "pages/stash-menu/StashMenu.h"
+#include "pages/car-shop-menu/CarShopMenu.h"
+#include "features/activities/Activities.h"
 #include "pages/players-menu/PlayersMenu.h"
 #include "pages/skins-menu/SkinsMenu.h"
 #include "shared/api/net-session/Session.h"
@@ -34,6 +39,7 @@
 #include "shared/ui/chat/Chat.h"
 #include "shared/ui/input/Input.h"
 #include "shared/ui/renderer/Renderer.h"
+#include "shared/ui/widgets/Widgets.h"
 #include "widgets/overlay/Overlay.h"
 
 namespace coop::core {
@@ -200,6 +206,9 @@ void RenderOverlay() {
     ui::RenderOverlay();  // after the chat: the contest's board on top hides the ends of its longest lines
     g.SetHidden(clean);   // the windows a key opens are drawn under F7 too
     ui::RenderPlayersMenu();
+    ui::RenderPhoneMenu();
+    ui::RenderStashMenu();
+    ui::RenderCarShopMenu();
     ui::RenderAnimsMenu();
     ui::RenderSkinsMenu();
     ui::RenderConnectMenu();
@@ -546,6 +555,7 @@ bool OnInviteLink(const std::string& text) {
     if (ui::Gfx().Failed()) return false;
     // these take the mouse and the keys too, and give them back as they close
     ui::SetPlayersMenuVisible(false);
+    ui::SetPhoneMenuVisible(false);
     ui::SetAnimsMenuVisible(false);
     ui::SetSkinsMenuVisible(false);
     return ui::OpenInviteLink(text);
@@ -594,6 +604,19 @@ bool OnKeyDown(int vk, bool repeat) {
         if ((vk == VK_ESCAPE || vk == cfg.playerListKey) && !repeat) ui::SetPlayersMenuVisible(false);
         return true;  // its amount box takes the keys while it is open
     }
+    if (ui::IsPhoneMenuVisible()) {
+        if (!repeat && phone::Key(vk)) return true;
+        if ((vk == VK_ESCAPE || vk == cfg.phoneKey) && !repeat) ui::SetPhoneMenuVisible(false);
+        return true;
+    }
+    if (ui::IsCarShopMenuVisible()) {
+        if ((vk == VK_ESCAPE || (vk == cfg.carShopKey && !ui::w::AnyTextFocused())) && !repeat) ui::SetCarShopMenuVisible(false);
+        return true;  // its search box takes the keys while it is open
+    }
+    if (ui::IsStashMenuVisible()) {
+        if ((vk == VK_ESCAPE || vk == cfg.stashKey) && !repeat) ui::SetStashMenuVisible(false);
+        return true;
+    }
     if (ui::IsAnimsMenuVisible()) {
         // a cheat code typed on after its U (UZUMYMW, or BAGUVIX's U in the same frame as its G): closed, the letter goes on
         if (!repeat && vk >= 'A' && vk <= 'Z' && NowMs() - ui::AnimsMenuOpenedMs() < 600 &&
@@ -611,6 +634,7 @@ bool OnKeyDown(int vk, bool repeat) {
     }
     if (ui::TheChat().IsOpen()) return true;
     if (repeat) return false;
+    if (!game::MenuActive() && phone::Key(vk)) return true;  // our phone rings
     if (vk == VK_ESCAPE && CutsceneSkipDecline()) return true;  // "watch on", not the pause menu
     if ((vk == 'Y' || vk == 'N') && !game::MenuActive() && AnswerCall(vk == 'Y')) return true;  // a call, a request
     if (vk == 'U' && !game::MenuActive() && !typingCheat && contest::Key(vk)) return true;  // a contest's challenge
@@ -640,6 +664,26 @@ bool OnKeyDown(int vk, bool repeat) {
     }
     if (vk == cfg.playerListKey && Net().Online()) {
         ui::TogglePlayersMenu();
+        return true;
+    }
+    if (vk == cfg.phoneKey && Net().Online() && !inMenu && !typingCheat) {
+        if (phone::Idle()) ui::TogglePhoneMenu();
+        else phone::HangUp();
+        return true;
+    }
+    // the stash in a house of ours; elsewhere the key is the game's (a letter: a cheat code being typed goes on)
+    if (vk == cfg.stashKey && !inMenu && IsPlayerReady() && !typingCheat && ui::ToggleStashMenu()) return true;
+    // Ctrl+1..9: the animation bound to it in the U window
+    if (vk >= '1' && vk <= '9' && GetAsyncKeyState(VK_CONTROL) < 0 && !inMenu && IsPlayerReady()) {
+        if (uint16_t id = cfg.animKeys[vk - '1']) {
+            std::string why;
+            if (const anims::Emote* e = anims::Find(id); e && !anims::Play(*e, why) && !why.empty()) ui::TheChat().AddError(why);
+            return true;
+        }
+    }
+    if (vk == cfg.fishKey && !inMenu && IsPlayerReady() && !typingCheat && activities::FishKey()) return true;  // F5
+    if (vk == cfg.carShopKey && !inMenu && IsPlayerReady() && !typingCheat) {  // F6: no letter, the shop or a word why not
+        ui::ToggleCarShopMenu();
         return true;
     }
     if (vk == cfg.passengerKey && !inMenu && IsPlayerReady()) {
@@ -826,7 +870,12 @@ bool SaveWorldSnapshot(std::vector<uint8_t>& out) {
         LOGW("GenericSave failed");
         return false;
     }
-    return ReadFileBytes(tmp, out) && out.size() > 1024;
+    if (!ReadFileBytes(tmp, out) || out.size() <= 1024) return false;
+    // what a partner's game would refuse is put right or told here: all the host saw was partners joining and leaving
+    save::Room room = game::SaveRoom();
+    if (int n = save::ClearUnusedPickups(out, room)) LOGI("World snapshot: %d unused pickups still had an object, cleared", n);
+    if (std::string why = save::Check(out, room); !why.empty()) LOGW("World snapshot: the partners' games will refuse it: %s", why.c_str());
+    return true;
 }
 
 void Init(void* hModule) {

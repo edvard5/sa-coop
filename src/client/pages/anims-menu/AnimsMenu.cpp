@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/lib/util/Util.h"
+#include "entities/session/Flow.h"
 #include "features/anims/Emotes.h"
 #include "shared/config/Config.h"
 #include "shared/game/Game.h"
@@ -141,6 +142,7 @@ void RenderAnimsMenu() {
     // the keys: up and down the list, left and right between the tabs, Enter plays (U and Esc close it, Core), Page Up and
     // Down, Home and End, and a letter typed (in the keyboard's language) goes to the next pack whose title starts with it
     bool play = false, moved = false, home = false, end = false;
+    int bind = -1;  // Ctrl+1..9: the chosen one goes on that key
     int pages = 0;
     wchar_t letter = 0;
     if (!first) {
@@ -149,6 +151,7 @@ void RenderAnimsMenu() {
             if (vk == VK_LEFT || vk == VK_RIGHT)
                 g_kind = (anims::Kind)((g_kind + (vk == VK_LEFT ? anims::KINDS - 1 : 1)) % anims::KINDS), g_scroll = 0, g_view = 0.0f;
             if (vk == VK_RETURN) play = true;
+            if (vk >= '1' && vk <= '9' && GetAsyncKeyState(VK_CONTROL) < 0) bind = vk - '1';
             if (vk == VK_PRIOR || vk == VK_NEXT) pages += vk == VK_PRIOR ? -1 : 1;
             if (vk == VK_HOME) home = true;
             if (vk == VK_END) end = true;
@@ -210,6 +213,14 @@ void RenderAnimsMenu() {
     g_viewMs = nowMs;
     if (std::fabs((float)g_scroll - g_view) < 0.01f) g_view = (float)g_scroll;
     const Emote* chosen = n ? items[sel] : nullptr;
+    if (bind >= 0 && chosen) {
+        auto& keys = Cfg().animKeys;
+        for (uint16_t& k : keys)
+            if (k == chosen->id) k = 0;  // one key each
+        keys[bind] = chosen->id;
+        flow::SaveConnectSettings();
+        g_note = Format("Ctrl+%d: %s", bind + 1, chosen->name.c_str()), g_noteError = false, g_noteUntil = NowMs() + 3000;
+    }
     g.Clip(cx, cy, listW, listH);
     for (int r = (int)g_view; r < std::min(nr, (int)g_view + shown + 1); ++r) {
         float ry = cy + ((float)r - g_view) * rowH;
@@ -224,6 +235,9 @@ void RenderAnimsMenu() {
         g.Text(FONT_SMALL, cx + 58 * s, ry + (rowH - sh) * 0.5f, std::to_string(items[i]->id), kSaMuted, TEXT_RIGHT);
         g.Text(FONT_NORMAL, cx + 74 * s, ry + (rowH - lh) * 0.5f, Fit(FONT_NORMAL, items[i]->name, listW - 90 * s),
                i == sel ? kSaBlue : kText, TEXT_SHADOW);
+        for (int k = 0; k < 9; ++k)  // the key it is bound to
+            if (Cfg().animKeys[k] == items[i]->id)
+                g.Text(FONT_SMALL, cx + listW - 14 * s, ry + (rowH - sh) * 0.5f, Format("Ctrl+%d", k + 1), w::kSaGreen, TEXT_RIGHT);
         if (hover && st.lmbPressed) {
             if (i == sel && g_clickId == items[i]->id && NowMs() - g_clickMs < 450) play = true;
             sel = i, chosen = items[i], g_clickId = items[i]->id, g_clickMs = NowMs();
@@ -264,7 +278,9 @@ void RenderAnimsMenu() {
     // under it: what plays it from the chat, or what the last try said
     float ny = footY - sh - 12 * s;
     if (NowMs() < g_noteUntil) g.Text(FONT_SMALL, cx, ny, Fit(FONT_SMALL, g_note, cw), g_noteError ? kSaRed : kSaBlue, TEXT_SHADOW);
-    else if (chosen) g.Text(FONT_SMALL, cx, ny, Format(TR("В чате: /anims %u", "In the chat: /anims %u"), chosen->id), kSaMuted, TEXT_SHADOW);
+    else if (chosen)
+        g.Text(FONT_SMALL, cx, ny, Format(TR("В чате: /anims %u. Ctrl+1-9 - назначить на клавишу", "In the chat: /anims %u. Ctrl+1-9: put it on a key"), chosen->id),
+               kSaMuted, TEXT_SHADOW);
     const char* playText = TR("Включить", "Play");
     const char* close = TR("Закрыть", "Close");
     float closeX = cx + cw - g.TextWidth(FONT_MENU, close), playX = closeX - room - 40 * s - g.TextWidth(FONT_MENU, playText);

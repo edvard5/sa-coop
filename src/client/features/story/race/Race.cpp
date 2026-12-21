@@ -210,6 +210,7 @@ struct Joined {
 // within 60 m, its start: CPRACE seats CJ a moment after it starts, and moves the car to its grid, which brings us over on
 // foot (CS_FOLLOW, 16.11). Once the host drives off, one on foot watches.
 void StoryCar() {
+    if (!Cfg().missionCars) return;  // on a car of our own, or watching
     if (g_join.from != Net().HostId() || _stricmp(HostMissionName().c_str(), "cprace") || NowMs() - g_join.carTryMs < 1000) return;
     g_join.carTryMs = NowMs();
     const RemotePlayer* host = Players::Instance().Get(Net().HostId());

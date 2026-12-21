@@ -77,16 +77,22 @@ bool ClientConfig::Load(const std::wstring& coopDirectory) {
     partnerArrow = ini.GetBool("game", "partner_arrow", partnerArrow);
     nameTags = ini.GetBool("game", "name_tags", nameTags);
     gps = ini.GetBool("game", "gps", gps);
+    missionCars = ini.GetBool("game", "mission_cars", missionCars);
+    partnerGoals = ini.GetBool("game", "partner_goals", partnerGoals);
 
     voiceEnabled = ini.GetBool("voice", "enabled", voiceEnabled);
     voiceKey = ini.GetInt("voice", "push_to_talk_key", voiceKey);
     voiceAlwaysOn = ini.GetBool("voice", "always_on", voiceAlwaysOn);
     voiceToggle = ini.GetBool("voice", "toggle", voiceToggle);
+    voiceActivation = ini.GetBool("voice", "activation", voiceActivation);
+    voiceLevel = std::clamp(ini.GetInt("voice", "activation_level", voiceLevel), -70, -10);
+    noiseSuppression = ini.GetBool("voice", "noise_suppression", noiseSuppression);
+    voiceKbit = std::clamp(ini.GetInt("voice", "bitrate", voiceKbit), 16, 160);
     voiceVolume = ini.GetFloat("voice", "volume", voiceVolume);
     micGain = ini.GetFloat("voice", "mic_gain", micGain);
-    // a number since #155 (2: past 60 m or in another interior nobody is heard); a word as GetBool reads it is 1 or 0
+    // a number since #155 (features/voice/Sound.h); a word as GetBool reads it is 1 or 0
     if (!ini.Get("voice", "proximity", "").empty())
-        voiceProximity = ini.GetBool("voice", "proximity", false) ? 1 : std::clamp(ini.GetInt("voice", "proximity", 0), 0, 2);
+        voiceProximity = ini.GetBool("voice", "proximity", false) ? 1 : std::clamp(ini.GetInt("voice", "proximity", 0), 0, 3);
     micDevice = ini.GetInt("voice", "mic_device", micDevice);
     discordStatus = ini.GetBool("discord", "enabled", discordStatus);
     steamWay = ini.GetBool("steam", "enabled", steamWay);
@@ -97,6 +103,13 @@ bool ClientConfig::Load(const std::wstring& coopDirectory) {
     passengerKey = ini.GetInt("keys", "enter_as_passenger", passengerKey);
     playerListKey = ini.GetInt("keys", "player_list", playerListKey);
     skinsKey = ini.GetInt("keys", "skins", skinsKey);
+    phoneKey = ini.GetInt("keys", "phone", phoneKey);
+    answerKey = ini.GetInt("keys", "phone_answer", answerKey);
+    declineKey = ini.GetInt("keys", "phone_decline", declineKey);
+    stashKey = ini.GetInt("keys", "stash", stashKey);
+    carShopKey = ini.GetInt("keys", "car_shop", carShopKey);
+    fishKey = ini.GetInt("keys", "fishing", fishKey);
+    for (int i = 0; i < 9; ++i) animKeys[i] = (uint16_t)std::clamp(ini.GetInt("anims", Format("key_%d", i + 1), 0), 0, 65535);
 
     debugOverlay = ini.GetBool("debug", "overlay", debugOverlay);
     cleanScreen = ini.GetBool("debug", "clean_screen", cleanScreen);
